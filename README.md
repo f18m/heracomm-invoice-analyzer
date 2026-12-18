@@ -1,3 +1,7 @@
+[![GitHub Tag](https://img.shields.io/github/v/tag/f18m/heracomm-invoice-analyzer)](https://github.com/f18m/heracomm-invoice-analyzer/releases)
+[![PyPI - Version](https://img.shields.io/pypi/v/heracomm-invoice-analyzer)](https://pypi.org/project/heracomm-invoice-analyzer/)
+[![Docker Image](https://img.shields.io/badge/ghcr.io-heracomm--invoice--analyzer-blue?logo=docker)](https://github.com/f18m/heracomm-invoice-analyzer/pkgs/container/heracomm-invoice-analyzer)
+
 # heracomm-invoice-analyzer
 
 Household bill analyzer for the [HERA Italian Utility](https://www.gruppohera.it/) bill format.
