@@ -10,6 +10,10 @@ supply apart: every bill is filed under its meter point, the POD for electricity
 for gas, and for water (which has neither) its contract code, so several homes or contracts
 can share one database. The waste (TARI) bill printed after a water bill is not read.
 
+> [!IMPORTANT]
+> This project is an independent work and is not associated with, sponsored by, or connected to the HERA company in any manner. HERA and all related trademarks, product names, and device names are trademarks or registered trademarks of HERA and remain the exclusive property of HERA.
+
+
 ## Agent policy
 
 How to write code for this repository (object-oriented Python, Google-style docstrings, types,
