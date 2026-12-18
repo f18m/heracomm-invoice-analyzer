@@ -2,7 +2,7 @@
 # Build: docker build -t hera .   Run: see compose.yaml and README.md ("Docker").
 
 FROM python:3.13-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
 WORKDIR /app
 # dependencies first, so code changes reuse this layer
