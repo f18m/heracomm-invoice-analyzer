@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
 import sys
+from datetime import date
 from pathlib import Path
 
-from hera_analyzer import __version__
+from hera_analyzer import __version__, portal
 from hera_analyzer.analysis import rebuild_daily_usage
 from hera_analyzer.checks import Finding, run_checks
 from hera_analyzer.config import DataDir
@@ -149,6 +152,91 @@ def cmd_dump_text(args, data: DataDir) -> int:
     return 0
 
 
+def _mask_email(email: str) -> str:
+    name, _, domain = email.partition("@")
+    return f"{name[:1]}***@{domain}" if domain else "***"
+
+
+def _shape(value):
+    """A record's structure without its values: field names and value types."""
+    if isinstance(value, dict):
+        return {k: _shape(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_shape(value[0])] if value else []
+    if isinstance(value, str):
+        if value.isdigit():
+            return "str:digits"
+        return "str:date" if portal._to_date(value) and value[:4].isdigit() else "str"
+    return "null" if value is None else type(value).__name__
+
+
+def cmd_portal_login_check(args, data: DataDir) -> int:
+    """Sign in to Hera's portal and read the bill list, without changing anything. Prints
+    counts and dates only: no names, addresses, codes or tokens."""
+    interactive = sys.stdin.isatty()
+    try:
+        creds = portal.credentials_from_env(prompt=input if interactive else None,
+                                            prompt_secret=getpass.getpass if interactive else None)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    client = portal.PortalClient()
+    print(f"Signing in to Hera Servizi Online as {_mask_email(creds.email)}")
+    try:
+        client.login(creds)
+        validity = f" (token valid {client.expires_in // 60} min)" if client.expires_in else ""
+        print(f"  ok      login{validity}")
+        client.user()
+        print("  ok      account")
+        profiles = client.profiles()
+        print(f"  ok      profiles: {len(profiles)} customer profile(s)")
+        newest: tuple[str, portal.Bill] | None = None
+        shapes = {}
+        for number, profile in enumerate(profiles, start=1):
+            profile_id = str(profile.get("id", ""))
+            bills, raw = client.bills(profile_id, since=args.since)
+            dates = sorted(b.issued for b in bills if b.issued)
+            services = sorted({s for b in bills for s in b.services})
+            span = f", issued {dates[0]} .. {dates[-1]}" if dates else ""
+            kinds = f"; {', '.join(services)}" if services else ""
+            print(f"  ok      bills of profile {number}: {len(bills)}{span}{kinds}")
+            for bill in bills:
+                if bill.issued and (newest is None or bill.issued > newest[1].issued):
+                    newest = (profile_id, bill)
+            shapes.setdefault("profile", _shape(profile))
+            if bills:
+                shapes.setdefault("bill", _shape(bills[0].raw))
+            shapes.setdefault("bill list (without items)", _shape({k: v for k, v in raw.items() if k != "list"}))
+        if args.pdf:
+            if newest is None:
+                print("  -       bill PDF: no bill to download")
+            else:
+                content, suggested = client.bill_pdf(*newest)
+                out_dir = Path(args.pdf)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                target = out_dir / f"hera_{newest[1].issued.isoformat()}.pdf"
+                target.write_bytes(content)
+                named = f", portal name {suggested!r}" if suggested else ""
+                print(f"  ok      bill PDF: newest bill ({newest[1].issued}) saved to {target}, "
+                      f"{len(content) // 1024} KB{named}")
+    except portal.PortalError as exc:
+        sys.stdout.flush()  # keep the progress lines before the failure
+        print(f"  FAILED  {exc}", file=sys.stderr)
+        return 3 if isinstance(exc, portal.LoginRejected) else 4
+    if args.fields:
+        print("Field structure (names and types only, no values):")
+        print(json.dumps(shapes, indent=2))
+    print("Login check passed.")
+    return 0
+
+
+def _iso_date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hera", description="Archive and analyse Hera utility bills.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -192,6 +280,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("format", choices=["csv"])
     p.add_argument("what", choices=sorted(EXPORTS))
     p.add_argument("--out", help="output file (default: <what>.csv); - for standard output")
+
+    p = add("portal", None, "Hera's Servizi Online portal (credentials from HERA_EMAIL and HERA_PASSWORD).")
+    portal_sub = p.add_subparsers(dest="portal_command", required=True)
+    check = portal_sub.add_parser(
+        "login-check", help="sign in and read the bill list, changing nothing",
+        description="Sign in to Hera's Servizi Online portal and read the bill list, changing nothing. "
+                    "Credentials come from HERA_EMAIL and HERA_PASSWORD (or HERA_PASSWORD_FILE); when they "
+                    "are not set and this is a terminal, they are asked for. The output holds counts and "
+                    "dates only. Exit code 3 if the login is refused, 4 if the portal fails.")
+    check.set_defaults(func=cmd_portal_login_check)
+    check.add_argument("--since", type=_iso_date, help="ask for bills issued since this date (YYYY-MM-DD); "
+                       "default: what the portal returns without a date filter")
+    check.add_argument("--fields", action="store_true",
+                       help="also print the field names and types of the portal's records (no values)")
+    check.add_argument("--pdf", metavar="DIR", help="also download the newest bill's PDF into DIR")
 
     p = add("dump-text", cmd_dump_text, "Print the text the parsers see in a PDF (contains personal data).")
     p.add_argument("pdf")

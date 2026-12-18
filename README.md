@@ -55,6 +55,27 @@ hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity
 - **A bill that isn't read correctly:** `hera dump-text <pdf>` prints the text the parser sees.
   It contains personal data: remove it before sharing.
 
+## Hera portal (preview)
+
+Downloading bills from Hera's [Servizi Online](https://servizionlineb2c.gruppohera.it/) portal
+is coming. For now one command checks that the sign-in works with your account:
+
+```
+export HERA_EMAIL=you@example.com
+read -rs HERA_PASSWORD && export HERA_PASSWORD   # or HERA_PASSWORD_FILE=/run/secrets/hera
+hera portal login-check                  # sign in, read the bill list; changes nothing
+hera portal login-check --fields         # also the field names of the portal's records
+hera portal login-check --pdf /tmp/hera  # also download the newest bill's PDF
+```
+
+Without the variables, in a terminal, it asks. It prints counts and dates, never names,
+addresses, codes or tokens, and stores nothing; the password is sent only to Hera. Exit code 3
+means the login was refused (the message says why), 4 that a later step failed.
+
+It talks to the JSON API behind the portal (`myhera.gruppohera.it/api`, the one the MyHera app
+uses), the same calls the portal's web page makes. Hera does not document it: if Hera changes
+it, the command says which step broke.
+
 ## Data folder
 
 Chosen with `--data-dir`, else `$HERA_DATA_DIR`, else `./data` (git-ignored):
