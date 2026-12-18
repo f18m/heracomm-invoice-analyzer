@@ -1,0 +1,164 @@
+"""The `hera` command."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from hera_analyzer import __version__
+from hera_analyzer.analysis import rebuild_daily_usage
+from hera_analyzer.checks import Finding, run_checks
+from hera_analyzer.config import DataDir
+from hera_analyzer.db import connect
+from hera_analyzer.export import EXPORTS, export_csv
+from hera_analyzer.importer import RunOutcome, import_paths, reparse
+from hera_analyzer.parsing import extract_pages
+from hera_analyzer.report import write_report
+
+STATUS_MARK = {"ok": "ok     ", "partial": "PARTIAL", "not_applicable": "skipped", "failed": "FAILED "}
+SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
+def _print_runs(outcomes: list[RunOutcome]) -> None:
+    for o in outcomes:
+        detail = f" - {o.message}" if o.message else ""
+        print(f"  {STATUS_MARK[o.status]} {o.document}: {o.periods} period(s){detail}")
+
+
+def _print_findings(findings: list[Finding], verbose: bool) -> None:
+    shown = [f for f in findings if verbose or f.severity != "info"]
+    for f in sorted(shown, key=lambda f: (SEVERITY_ORDER[f.severity], f.check_name)):
+        print(f"  {f.severity.upper():7} [{f.check_name}] {f.message}")
+    counts = {s: sum(f.severity == s for f in findings) for s in SEVERITY_ORDER}
+    hidden = "" if verbose or not counts["info"] else " (use -v to see info)"
+    print(f"Checks: {counts['error']} error(s), {counts['warning']} warning(s), {counts['info']} info{hidden}")
+
+
+def _refresh(conn) -> list[Finding]:
+    """Derived data and checks, after anything that changes periods."""
+    rebuild_daily_usage(conn)
+    return run_checks(conn)
+
+
+def cmd_import(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    report = import_paths(conn, data, [Path(p) for p in args.paths])
+    _print_runs(report.runs)
+    print(f"Imported {len(report.imported)} new PDF(s), skipped {len(report.duplicates)} already imported.")
+    findings = _refresh(conn)
+    _print_findings(findings, args.verbose)
+    return 0
+
+
+def cmd_reparse(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    outcomes = reparse(conn, data, everything=args.all)
+    _print_runs(outcomes)
+    print(f"Parsed {len(outcomes)} document(s) again.")
+    _print_findings(_refresh(conn), args.verbose)
+    return 0
+
+
+def cmd_check(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    findings = _refresh(conn)
+    _print_findings(findings, args.verbose)
+    return 1 if any(f.severity == "error" for f in findings) else 0
+
+
+def cmd_list(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    rows = conn.execute(
+        "SELECT * FROM v_periods WHERE (? IS NULL OR utility = ?) ORDER BY utility, period_start",
+        (args.utility, args.utility),
+    ).fetchall()
+    if not rows:
+        print("No billed periods yet. Run `hera import <folder>`.")
+        return 0
+    print(f"{'utility':<12}{'from':<12}{'to':<12}{'days':>5}{'quantity':>12}{'total EUR':>11}  document")
+    for r in rows:
+        quantity = f"{r['quantity']:g} {r['unit']}" if r["quantity"] is not None else "-"
+        total = f"{r['total_eur']:.2f}" if r["total_eur"] is not None else "-"
+        print(f"{r['utility']:<12}{r['period_start']:<12}{r['period_end']:<12}{r['days']:>5}{quantity:>12}"
+              f"{total:>11}  {r['original_name']}")
+    return 0
+
+
+def cmd_report(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    rebuild_daily_usage(conn)
+    out_dir = Path(args.out) if args.out else data.root / "report"
+    for path in write_report(conn, out_dir, args.utility):
+        print(f"Wrote {path}")
+    return 0
+
+
+def cmd_export(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    rebuild_daily_usage(conn)
+    out = Path(args.out) if args.out else Path(f"{args.what}.csv")
+    rows = export_csv(conn, args.what, out)
+    print(f"Wrote {rows} row(s) to {out}")
+    return 0
+
+
+def cmd_dump_text(args, data: DataDir) -> int:
+    """Print a PDF's text, page by page: what the parsers see. Useful to write a parser
+    for a new bill layout. The output contains personal data."""
+    for number, text in enumerate(extract_pages(Path(args.pdf)), start=1):
+        print(f"===== page {number} =====")
+        print(text)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hera", description="Archive and analyse Hera utility bills.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--data-dir", help="data folder (database and PDF archive); default $HERA_DATA_DIR or ./data")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add(name, func, help_text):
+        p = sub.add_parser(name, help=help_text, description=help_text)
+        p.set_defaults(func=func)
+        return p
+
+    p = add("import", cmd_import, "Import bill PDFs (files, folders searched recursively, or ZIP files).")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("-v", "--verbose", action="store_true", help="also show info-level check findings")
+
+    p = add("reparse", cmd_reparse, "Parse archived PDFs again with the current parsers.")
+    p.add_argument("--all", action="store_true", help="every document, not only those read by an older parser")
+    p.add_argument("-v", "--verbose", action="store_true", help="also show info-level check findings")
+
+    p = add("check", cmd_check, "Run the consistency checks. Exit code 1 if any error is found.")
+    p.add_argument("-v", "--verbose", action="store_true", help="also show info-level findings")
+
+    p = add("list", cmd_list, "List the billed periods.")
+    p.add_argument("--utility", choices=["electricity", "gas", "water"])
+
+    p = add("report", cmd_report, "Write the weekly and yearly HTML pages.")
+    p.add_argument("--out", help="output folder (default: <data-dir>/report)")
+    p.add_argument("--utility", default="electricity", choices=["electricity"])
+
+    p = add("export", cmd_export, "Export data to CSV.")
+    p.add_argument("format", choices=["csv"])
+    p.add_argument("what", choices=sorted(EXPORTS))
+    p.add_argument("--out", help="output file (default: <what>.csv)")
+
+    p = add("dump-text", cmd_dump_text, "Print the text the parsers see in a PDF (contains personal data).")
+    p.add_argument("pdf")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    data = DataDir.resolve(args.data_dir)
+    try:
+        return args.func(args, data)
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

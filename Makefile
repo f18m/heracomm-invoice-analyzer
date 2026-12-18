@@ -1,44 +1,39 @@
-UV     ?= uv
-FOLDER ?= bills/francesco
+UV       ?= uv
+FOLDER   ?= bills
+DATA_DIR ?= data
+HERA     := $(UV) run --locked hera --data-dir $(DATA_DIR)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help venv install run step1 step2 step3 test check clean clean-venv
+.PHONY: help venv install run import check report test clean-venv
 
 help:
 	@echo "Targets (need uv: https://docs.astral.sh/uv/):"
 	@echo "  venv        create .venv with the pinned Python and locked dependencies (uv sync)"
-	@echo "  run         run the full pipeline (step1+2+3) on FOLDER (default: $(FOLDER))"
-	@echo "  step1|2|3   run a single step on FOLDER"
+	@echo "  run         import FOLDER (default: $(FOLDER)) and write the HTML report"
+	@echo "  import      import the PDFs in FOLDER into DATA_DIR (default: $(DATA_DIR))"
+	@echo "  check       run the consistency checks"
+	@echo "  report      write the HTML report into DATA_DIR/report"
 	@echo "  test        run the test suite"
-	@echo "  check       run 'pip check' inside the virtualenv"
-	@echo "  clean       remove debug files"
 	@echo "  clean-venv  remove the virtualenv"
-	@echo "Example: make run FOLDER=bills/maurizio"
+	@echo "Example: make run FOLDER=bills/maurizio DATA_DIR=data/maurizio"
 
 venv install:
 	$(UV) sync --locked
 
-run: venv
-	$(UV) run --locked ./full_analysis.sh $(FOLDER)
+run: import report
 
-step1: venv
-	$(UV) run --locked python step1_invoice_analyzer.py $(FOLDER) --output-csv $(FOLDER)/bollette_hera_riepilogo.csv
+import: venv
+	$(HERA) import $(FOLDER)
 
-step2: venv
-	$(UV) run --locked python step2_interpolate.py --input $(FOLDER)/bollette_hera_riepilogo.csv --output-csv $(FOLDER)/bollette_hera_riepilogo_processato.csv
+check: venv
+	$(HERA) check
 
-step3: venv
-	$(UV) run --locked python step3_create_html_page.py --input $(FOLDER)/bollette_hera_riepilogo_processato.csv --output-html $(FOLDER)/bollette_hera_riepilogo_interattivo.html --output-yearly-html $(FOLDER)/bollette_hera_riepilogo_annuale.html
+report: venv
+	$(HERA) report
 
 test: venv
 	$(UV) run --locked pytest
-
-check: venv
-	$(UV) pip check
-
-clean:
-	rm -f $(FOLDER)/*_debug_*.txt
 
 clean-venv:
 	rm -rf .venv

@@ -4,20 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heracomm-invoice-analyzer"
-version = "0.1.0"
-description = "Household electricity bill analyzer for HERAComm PDF invoices"
+version = "0.2.0"
+description = "Archive and analyse Hera utility bills (electricity, gas, water)"
 readme = "README.md"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.11"
 dependencies = [
-    "et_xmlfile==2.0.0",
-    "numpy==2.3.3",
-    "openpyxl==3.1.5",
-    "pandas==3.0.3",
     "PyMuPDF==1.26.4",
-    "python-dateutil==2.9.0.post0",
-    "pytz==2025.2",
-    "six==1.17.0",
-    "tzdata==2025.2",
     "jinja2>=3.1.0",
 ]
 
@@ -27,17 +19,13 @@ dev = [
 ]
 
 [project.scripts]
-heracomm-step1 = "step1_invoice_analyzer:main"
-heracomm-step2 = "step2_interpolate:main"
-heracomm-step3 = "step3_create_html_page:main"
+hera = "hera_analyzer.cli:main"
 
-[tool.setuptools]
-py-modules = [
-    "step1_invoice_analyzer",
-    "step2_interpolate",
-    "step3_create_html_page",
-]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hera_analyzer = ["migrations/*.sql", "templates/*.j2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
