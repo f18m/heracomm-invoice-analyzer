@@ -26,15 +26,29 @@ tests) and what automated agents may run without asking are in [AGENTS.md](AGENT
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/). It installs a suitable Python (3.11 or later;
-`.python-version` pins 3.13 for development) and the locked dependencies (`uv.lock`):
+Pick one of these:
 
-```
-cd heracomm-invoice-analyzer
-make venv          # same as: uv sync --locked
-```
+- **pip** (Python 3.11 or later):
 
-Then run the command as `uv run hera ...`, or activate `.venv` and run `hera ...`.
+  ```
+  pip install heracomm-invoice-analyzer             # the hera command line
+  pip install 'heracomm-invoice-analyzer[server]'   # the same, plus the frontend (hera serve)
+  ```
+
+- **Docker Compose**, on a NAS or home server: the [frontend](#frontend) with a daily sync
+  of your bills, plus Grafana. The image (`ghcr.io/f18m/heracomm-invoice-analyzer`, amd64
+  and arm64) is published by this repository:
+
+  ```
+  git clone https://github.com/f18m/heracomm-invoice-analyzer.git && cd heracomm-invoice-analyzer
+  mkdir -p data inbox secrets grafana            # owned by uid 1000, or change `user:` in compose.yaml
+  printf '%s' 'a-long-ui-password' > secrets/ui_password
+  printf '%s' 'your-hera-password' > secrets/hera_password
+  # set HERA_EMAIL in compose.yaml, or write data/portal.toml for several accounts
+  docker compose up -d                           # frontend on :8080, Grafana on :3000
+  ```
+
+To work on the code, see [Development](#development).
 
 ## Use
 
@@ -125,58 +139,62 @@ It talks to the JSON API behind the portal (`myhera.gruppohera.it/api`, the one 
 uses), with the same calls the portal's web page makes, and only reads. Hera does not document
 it: if Hera changes it, the command says which step broke.
 
-## Server mode and Docker (NAS)
+## Frontend
 
-`hera serve` runs a small web UI and the sync, for a NAS or home server. Every day at
-`--sync-at`, and whenever you press **Sync now**, it:
+`hera serve` (what the Docker image runs) is a small web frontend to the database. It keeps
+the archive up to date on its own: every day at `--sync-at`, and whenever you press
+**Sync now**, it
 
-1. imports the new PDFs in the inbox folder (`--inbox`), if you set one;
-2. runs `hera portal sync` for every account (skipped when no account is set up);
+1. imports the new PDFs dropped in the inbox folder (`--inbox`), if you set one;
+2. downloads the new bills from the [Hera portal](#hera-portal), for every account;
 3. rebuilds the daily usage, runs the checks and rewrites the reports.
 
-The UI has these pages:
-- **Overview:** supplies, check counts, report links, and the last sync run with the button.
-- **Periods**, **Checks** and **Sync runs.**
+**Overview.** Whether the last sync worked and what it brought in, when the next one runs,
+the check counts, your supplies and their reports. Press **Sync now** to sync right away;
+the box updates by itself until the run is over.
 
-It reads the database and never edits bills.
+![Overview page](docs/screenshots/overview.png)
+
+**Periods.** Every billed period, newest first, with days, consumption and total cost,
+filtered by utility or supply (code or label). Periods of cancelled bills are struck through.
+
+![Periods page](docs/screenshots/periods.png)
+
+**Checks.** What `hera check` found after the last sync: gaps between bills, overlaps,
+misread values, prices out of line.
+
+![Checks page](docs/screenshots/checks.png)
+
+**Reports.** The weekly and yearly charts of `hera report` for each supply: consumption per
+week with the daily average, cost and how much of the year the bills cover.
+
+![Weekly report](docs/screenshots/report-weekly.png)
+
+**Sync runs.** The history of the syncs, scheduled or manual, with what each one did and
+why it failed, if it did.
+
+The frontend only reads the database: bills are changed only by the sync. The screenshots
+show made-up bills.
 
 | Setting | Option | Environment |
 |---|---|---|
 | listen address and port | `--host`, `--port` | `HERA_HOST` (default `127.0.0.1`), `HERA_PORT` (default `8080`) |
 | daily sync, local time | `--sync-at 06:30` | `HERA_SYNC_AT`; unset: no daily sync |
 | inbox folder | `--inbox DIR` | `HERA_INBOX` |
-| UI password | | `HERA_UI_PASSWORD_FILE` (e.g. a Docker secret), else `HERA_UI_PASSWORD` |
+| password | | `HERA_UI_PASSWORD_FILE` (e.g. a Docker secret), else `HERA_UI_PASSWORD` |
 
-The UI asks for the password with HTTP basic auth (any user name). Without a password,
-`hera serve` only listens on `127.0.0.1`. Serve it over your LAN or a VPN only: the UI uses
-plain HTTP, so don't expose it to the internet. Outside Docker it needs the `server` extra:
-`pip install 'heracomm-invoice-analyzer[server]'` (`uv sync` installs it for development).
-
-### Docker Compose
-
-`compose.yaml` runs two services:
-- `hera serve`, from the image `ghcr.io/f18m/heracomm-invoice-analyzer`, built for amd64 and
-  arm64 by `.github/workflows/docker.yml`;
-- Grafana, with the database already set up as a datasource. There are no dashboards yet.
-
-On the NAS:
-
-```
-git clone https://github.com/f18m/heracomm-invoice-analyzer.git && cd heracomm-invoice-analyzer
-mkdir -p data inbox secrets grafana          # owned by uid 1000, or change `user:` in compose.yaml
-printf '%s' 'a-long-ui-password' > secrets/ui_password
-printf '%s' 'your-hera-password' > secrets/hera_password
-# set HERA_EMAIL in compose.yaml, or write data/portal.toml for several accounts
-docker compose up -d                         # UI on :8080, Grafana on :3000
-```
-
-- The `secrets/`, `inbox/` and `grafana/` folders are git-ignored, like `data/`.
-- `TZ` in `compose.yaml` sets the time zone of the daily sync.
-- To build the image on the NAS instead of pulling it, run `docker compose build`.
-- Grafana reads `hera.db` through the
-  [SQLite datasource](https://github.com/fr-ser/grafana-sqlite-datasource), which only runs
-  read queries. It shares the data folder read-write, because SQLite in WAL mode writes a
-  `hera.db-shm` file next to the database even to read it.
+- **Password.** The browser asks for it (any user name). Without one, `hera serve` only
+  listens on `127.0.0.1`. The frontend uses plain HTTP: reach it over your LAN or a VPN,
+  don't expose it to the internet.
+- **Docker Compose.** `compose.yaml` runs the frontend and Grafana. `TZ` sets the time zone
+  of the daily sync. `secrets/`, `inbox/` and `grafana/` are git-ignored, like `data/`.
+  `docker compose build` builds the image on the NAS instead of pulling it.
+- **Image tags.** `:latest` is the newest commit on main; pin `:<version>` (a release) or
+  `:sha-<commit>` for a fixed build.
+- **Grafana** reads `hera.db` through the
+  [SQLite datasource](https://github.com/fr-ser/grafana-sqlite-datasource), already set up;
+  there are no dashboards yet. The datasource only runs read queries; it shares the data
+  folder read-write because SQLite in WAL mode writes `hera.db-shm` even to read.
 
 ## Data folder
 
@@ -217,10 +235,24 @@ in leap years). Dates are ISO text (`YYYY-MM-DD`).
 
 ## Development
 
+You need [uv](https://docs.astral.sh/uv/). It installs a suitable Python (3.11 or later;
+`.python-version` pins 3.13 for development) and the locked dependencies (`uv.lock`), the
+frontend's included:
+
 ```
+git clone https://github.com/f18m/heracomm-invoice-analyzer.git && cd heracomm-invoice-analyzer
+make venv          # same as: uv sync --locked
+uv run hera ...    # or activate .venv and run hera ...
 make test          # same as: uv run --locked pytest
+make lint          # ruff and mypy
 ```
 
 The schema lives in `src/hera_analyzer/migrations/` as numbered SQL files; add a new file to
 change it, never edit an applied one. Tests build their own PDFs from hand-written bill text,
 so they need no real bills.
+
+The version comes from the git tags (setuptools-scm): there is no version number to edit. To
+release, tag a commit on main with the bare version, e.g. `git tag 0.9.0 && git push origin
+0.9.0`; the tag build publishes the package to PyPI and the image as
+`ghcr.io/f18m/heracomm-invoice-analyzer:0.9.0`. Commits after a tag get development versions
+such as `0.9.1.dev3+g1a2b3c4`, shown by `hera --version` and the web UI.

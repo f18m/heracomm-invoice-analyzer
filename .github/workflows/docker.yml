@@ -1,7 +1,8 @@
 name: docker
 
 # Builds the `hera serve` image for amd64 and arm64 (most NAS) and pushes it to GHCR:
-# :main and :sha-<commit> from main, :<version> and :latest from a version tag.
+# :latest, :main and :sha-<commit> from every commit on main; :<version> from a version tag
+# (a tag never moves :latest, so it always follows main).
 # Pull requests only build it.
 
 on:
@@ -19,6 +20,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # tags, for the version (setuptools-scm)
+      - name: Version from the git tags
+        id: version
+        run: echo "version=$(pipx run setuptools-scm)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - name: Log in to GHCR
@@ -37,12 +43,17 @@ jobs:
             type=ref,event=branch
             type=sha
             type=ref,event=tag
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+            type=raw,value=latest,enable={{is_default_branch}}
+          # by default a tag would also get :latest; keep :latest for main only
+          flavor: |
+            latest=false
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          # the build context has no .git, so the version is passed in
+          build-args: VERSION=${{ steps.version.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -3,11 +3,11 @@
 {% block content %}
 {% if runs %}
 <table>
-  <thead><tr><th>Started (UTC)</th><th>Trigger</th><th>Status</th><th class="num">Seconds</th><th class="num">Inbox</th><th class="num">Downloaded</th><th>Details</th></tr></thead>
+  <thead><tr><th>Started</th><th>Trigger</th><th>Status</th><th class="num">Seconds</th><th class="num">Inbox</th><th class="num">Downloaded</th><th>Details</th></tr></thead>
   <tbody>
   {% for r in runs %}
     <tr>
-      <td>{{ r.started_at | replace("T", " ") }}</td>
+      <td>{{ r.started_at | local_time }}</td>
       <td>{{ r.trigger }}</td>
       <td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
       <td class="num">{{ r.duration_s if r.duration_s is not none else "-" }}</td>

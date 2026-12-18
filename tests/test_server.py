@@ -10,7 +10,7 @@ from conftest import legacy_bill, make_pdf
 from hera_analyzer.cli import main
 from hera_analyzer.cli.server_commands import is_loopback, ui_password
 from hera_analyzer.jobs import SyncRunStore
-from hera_analyzer.server.app import HeraServer, ServerConfig
+from hera_analyzer.server.app import HeraServer, ServerConfig, local_time
 
 PASSWORD = "made-up-ui-password"
 AUTH = ("anyone", PASSWORD)
@@ -103,6 +103,19 @@ def test_labels_are_escaped(server, client, conn):
         conn.execute("UPDATE supplies SET label = '<script>alert(1)</script>'")
     text = client.get("/", auth=AUTH).text
     assert "<script>alert(1)</script>" not in text and "&lt;script&gt;" in text
+
+
+def test_run_times_are_shown_in_local_time(monkeypatch):
+    """Show the stored UTC times in the server's time zone (TZ), to the minute."""
+    monkeypatch.setenv("TZ", "Europe/Rome")
+    clock.tzset()
+    try:
+        assert local_time("2026-12-18T23:38:43+00:00") == "2026-12-19 00:38"
+        assert local_time("2026-07-01T10:00:00+00:00") == "2026-07-01 12:00"
+        assert local_time(None) == "-"
+    finally:
+        monkeypatch.undo()
+        clock.tzset()
 
 
 def test_security_headers(client):
