@@ -9,7 +9,7 @@ description = "Archive and analyse Hera utility bills (electricity, gas, water)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "PyMuPDF==1.26.4",
+    "PyMuPDF==1.28.2",
     "jinja2>=3.1.0",
 ]
 
