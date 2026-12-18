@@ -223,7 +223,8 @@ def test_dry_run_changes_nothing(hera_portal, conn, data, tmp_path, capsys):
     assert hera(data, "portal", "sync", "--dry-run") == 0
     out = capsys.readouterr().out
     assert "1  to download" in out and "1  found among the imported bills" in out
-    assert "would download 2025-05-12 ELECTRIC" in out
+    assert "would download 2025-05-12 ELECTRIC (nearest imported bill with its POD/PDR is 63 days away)" in out
+    assert "imported bills usable for matching: 1 of 1" in out and "hera reparse" not in out
     assert "Dry run: nothing downloaded or recorded." in out
     assert hera_portal.downloads() == []
     assert conn.execute("SELECT COUNT(*) FROM portal_bills").fetchone()[0] == 0
@@ -254,8 +255,8 @@ def test_bill_list_pages_are_followed(hera_portal, conn, data):
 
 def test_matching_tolerates_a_few_days_and_code_formats():
     imported = [(1, sync.normalize_code(PDR), date(2025, 3, 10)), (2, POD, date(2025, 5, 12))]
-    near = portal.Bill.from_api(bundle("1", date(2025, 3, 13), ["GAS"], codes=("1",)))
-    far = portal.Bill.from_api(bundle("2", date(2025, 3, 14), ["GAS"], codes=(PDR,)))
+    near = portal.Bill.from_api(bundle("1", date(2025, 3, 15), ["GAS"], codes=("1",)))  # 5 days, seen on real bills
+    far = portal.Bill.from_api(bundle("2", date(2025, 3, 18), ["GAS"], codes=(PDR,)))
     other_supply = portal.Bill.from_api(bundle("3", date(2025, 5, 12), ["GAS"], codes=(PDR,)))
     spaced = portal.Bill.from_api(bundle("4", date(2025, 5, 11), ["ELECTRIC"], codes=(f" {POD.lower()} ",)))
     assert sync.find_match(near, imported, set()) == 1
@@ -263,6 +264,27 @@ def test_matching_tolerates_a_few_days_and_code_formats():
     assert sync.find_match(other_supply, imported, set()) is None
     assert sync.find_match(spaced, imported, set()) == 2
     assert sync.find_match(spaced, imported, {2}) is None  # already linked to another portal bill
+
+    assert sync.no_match_reason(far, imported) == "nearest imported bill with its POD/PDR is 8 days away"
+    assert sync.no_match_reason(other_supply, imported) == "nearest imported bill with its POD/PDR is 63 days away"
+    unknown = portal.Bill.from_api(bundle("5", date(2025, 3, 10), ["GAS"], codes=("99999999999999",)))
+    assert sync.no_match_reason(unknown, imported).startswith(
+        "no imported bill has its POD/PDR; portal code looks like 99999999999999, imported ones like ")
+    assert sync.code_shape("IT001E0012**34") == "AA999A9999**99"
+    no_code = portal.Bill.from_api(bundle("6", date(2025, 3, 10), ["WATER"], codes=()))
+    assert sync.no_match_reason(no_code, imported) == "the portal lists no POD/PDR for it"
+
+
+def test_dry_run_says_when_imported_bills_cannot_be_matched(hera_portal, conn, data, tmp_path, capsys):
+    """Bills imported without POD/PDR (e.g. before a reparse) cannot be matched: say so."""
+    make_pdf(tmp_path / "old" / "a.pdf", [legacy_bill(pod=None)])
+    import_paths(conn, data, [tmp_path / "old"])
+    standard_portal(hera_portal)
+    assert hera(data, "portal", "sync", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "imported bills usable for matching: 0 of 1" in out
+    assert "run `hera reparse`" in out
+    assert "would download 2025-03-11 ELECTRIC, GAS (no imported bill has its POD/PDR" in out
 
 
 # --- accounts ----------------------------------------------------------------------
