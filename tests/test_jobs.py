@@ -1,0 +1,136 @@
+"""The sync job of `hera serve` and its daily schedule. All data is made up."""
+
+import threading
+from datetime import date, datetime, time
+
+import pytest
+
+from conftest import legacy_bill, make_pdf
+from hera_analyzer.jobs import RunState, SyncBusyError, SyncJob, SyncRunStore, Trigger
+from hera_analyzer.server.scheduler import DailyScheduler, next_run
+from test_sync import EMAIL, hera_portal, import_by_hand, standard_portal  # noqa: F401 (hera_portal is a fixture)
+
+
+@pytest.fixture
+def no_portal(monkeypatch):
+    """Remove the portal credentials from the environment."""
+    for name in ("HERA_EMAIL", "HERA_PASSWORD", "HERA_PASSWORD_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_inbox_only_run_imports_and_skips_the_portal(data, tmp_path, no_portal):
+    """Import the inbox's PDFs and skip the portal when no account is set up."""
+    make_pdf(tmp_path / "inbox" / "a.pdf", [legacy_bill()])
+    job = SyncJob(data, tmp_path / "inbox")
+
+    first = job.run(Trigger.MANUAL)
+    assert (first.state, first.inbox_imported, first.downloaded) == (RunState.OK, 1, 0)
+    assert "portal: no portal.toml and no HERA_EMAIL/HERA_PASSWORD; skipped" in first.lines
+    assert (data.root / "report").is_dir()
+
+    second = job.run(Trigger.SCHEDULE)
+    assert second.inbox_imported == 0
+    assert "inbox: 0 new PDF(s), 1 already imported" in second.lines
+
+
+def test_runs_are_recorded(data, conn, tmp_path, no_portal):
+    """Record each run with its trigger, state and counts, newest first."""
+    (tmp_path / "inbox").mkdir()
+    job = SyncJob(data, tmp_path / "inbox")
+    job.run(Trigger.SCHEDULE)
+    job.run(Trigger.MANUAL)
+    runs = SyncRunStore(conn).recent()
+    assert [(r["trigger"], r["status"]) for r in runs] == [("manual", "ok"), ("schedule", "ok")]
+    assert all(r["finished_at"] and r["duration_s"] is not None for r in runs)
+
+
+def test_missing_inbox_fails_the_run(data, tmp_path, no_portal):
+    """Fail the run, without crashing, when the inbox folder is missing."""
+    result = SyncJob(data, tmp_path / "nope").run(Trigger.MANUAL)
+    assert result.state == RunState.FAILED
+    assert any("is not a folder" in line for line in result.lines)
+
+
+def test_portal_accounts_are_synced(hera_portal, conn, data, tmp_path):  # noqa: F811 (the fixture)
+    """Download the portal's new bills, as `hera portal sync` does."""
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+    result = SyncJob(data).run(Trigger.SCHEDULE)
+    assert (result.state, result.downloaded) == (RunState.OK, 1)
+    assert "portal account default: 4 bill(s) listed, 1 downloaded" in result.lines
+    assert hera_portal.downloads() == ["200"]
+
+
+def test_refused_login_fails_the_run(hera_portal, data):  # noqa: F811 (the fixture)
+    """Fail the run, and say which account, when the portal refuses a login."""
+    result = SyncJob(data, client_factory=lambda: _refusing_client()).run(Trigger.MANUAL)
+    assert result.state == RunState.FAILED
+    assert any(line.startswith("portal account default: FAILED login") for line in result.lines)
+
+
+def _refusing_client():
+    """Return a portal client whose login is always refused."""
+    from hera_analyzer import portal
+
+    return portal.PortalClient(lambda method, url, headers, body: portal.Response(401, {}, b"{}"))
+
+
+def test_a_second_run_while_one_runs_is_refused(data):
+    """Refuse to start a run while another one holds the lock."""
+    job = SyncJob(data)
+    job._lock.acquire()
+    try:
+        assert job.running
+        with pytest.raises(SyncBusyError):
+            job.run(Trigger.MANUAL)
+    finally:
+        job._lock.release()
+
+
+def test_runs_left_running_are_closed(conn):
+    """Mark as failed the runs a stopped server left running."""
+    store = SyncRunStore(conn)
+    store.start(Trigger.SCHEDULE)
+    assert store.close_interrupted() == 1
+    (run,) = store.recent()
+    assert (run["status"], run["message"]) == ("failed", "the server stopped during the run")
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        (datetime(2026, 12, 19, 5, 0), datetime(2026, 12, 19, 6, 30)),
+        (datetime(2026, 12, 19, 6, 30), datetime(2026, 12, 20, 6, 30)),
+        (datetime(2026, 12, 31, 23, 0), datetime(2027, 1, 1, 6, 30)),
+    ],
+)
+def test_next_run_is_today_or_tomorrow(now, expected):
+    """Run later today if the time is still ahead, else tomorrow."""
+    assert next_run(now, time(6, 30)) == expected
+
+
+def test_scheduler_runs_the_job_at_its_time():
+    """Run the job with the schedule trigger when its time comes."""
+    ran = threading.Event()
+
+    class FakeJob:
+        """Records the trigger of each run."""
+
+        def __init__(self):
+            """Start with no runs."""
+            self.triggers: list[Trigger] = []
+
+        def run(self, trigger):
+            """Record the trigger and signal the test."""
+            self.triggers.append(trigger)
+            ran.set()
+
+    job = FakeJob()
+    scheduler = DailyScheduler(job, time(6, 30), now=lambda: datetime(2026, 12, 19, 6, 29, 59, 950_000))
+    scheduler.start()
+    try:
+        assert ran.wait(timeout=5)
+    finally:
+        scheduler.stop()
+    assert job.triggers[0] == Trigger.SCHEDULE
+    assert scheduler.next_run.date() == date(2026, 12, 19)

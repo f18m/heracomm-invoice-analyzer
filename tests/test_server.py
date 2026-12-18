@@ -1,0 +1,146 @@
+"""The web UI of `hera serve`, through FastAPI's test client. All data is made up."""
+
+import time as clock
+from datetime import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import legacy_bill, make_pdf
+from hera_analyzer.cli import main
+from hera_analyzer.cli.server_commands import is_loopback, ui_password
+from hera_analyzer.jobs import SyncRunStore
+from hera_analyzer.server.app import HeraServer, ServerConfig
+
+PASSWORD = "made-up-ui-password"
+AUTH = ("anyone", PASSWORD)
+HTMX = {"HX-Request": "true"}
+
+
+@pytest.fixture
+def inbox(tmp_path, monkeypatch):
+    """Return an inbox folder with one bill; the portal is not set up."""
+    for name in ("HERA_EMAIL", "HERA_PASSWORD", "HERA_PASSWORD_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    make_pdf(tmp_path / "inbox" / "a.pdf", [legacy_bill()])
+    return tmp_path / "inbox"
+
+
+@pytest.fixture
+def server(data, inbox):
+    """Return a server with a password, an inbox and a daily schedule."""
+    return HeraServer(ServerConfig(data, PASSWORD, time(6, 30), inbox))
+
+
+@pytest.fixture
+def client(server):
+    """Yield a test client of the server, its startup and shutdown included."""
+    with TestClient(server.app()) as test_client:
+        yield test_client
+
+
+def wait_for_sync(server):
+    """Wait until the background sync run is over."""
+    deadline = clock.monotonic() + 10
+    while server.job.running and clock.monotonic() < deadline:
+        clock.sleep(0.05)
+    assert not server.job.running
+
+
+def test_health_check_needs_no_password(client):
+    """Answer the container's health check without a password."""
+    response = client.get("/healthz")
+    assert response.status_code == 200 and response.json()["status"] == "ok"
+
+
+@pytest.mark.parametrize("path", ["/", "/periods", "/checks", "/syncs", "/sync/status"])
+def test_pages_need_the_password(client, path):
+    """Ask for the password on every page, and refuse a wrong one."""
+    assert client.get(path).status_code == 401
+    assert client.get(path).headers["www-authenticate"].startswith("Basic")
+    assert client.get(path, auth=("anyone", "wrong")).status_code == 401
+    assert client.get(path, auth=AUTH).status_code == 200
+
+
+def test_sync_now_imports_the_inbox_and_shows_the_result(server, client, conn):
+    """Run a sync in the background from the button, then show its result."""
+    response = client.post("/sync", auth=AUTH, headers=HTMX)
+    assert response.status_code == 200 and "running" in response.text
+    wait_for_sync(server)
+
+    (run,) = SyncRunStore(conn).recent()
+    assert (run["trigger"], run["status"], run["inbox_imported"]) == ("manual", "ok", 1)
+    box = client.get("/sync/status", auth=AUTH).text
+    assert "1 from the inbox" in box and "Next scheduled run:" in box
+    assert "IT001E00000001" in client.get("/", auth=AUTH).text
+    assert "2025-01-01" in client.get("/periods", auth=AUTH).text
+
+
+def test_sync_now_refuses_cross_site_requests(client):
+    """Refuse a sync request without htmx's header, or from another origin."""
+    assert client.post("/sync", auth=AUTH).status_code == 403
+    evil = {**HTMX, "Origin": "http://evil.example"}
+    assert client.post("/sync", auth=AUTH, headers=evil).status_code == 403
+
+
+def test_report_pages_are_served_and_nothing_else(server, client):
+    """Serve the report pages the sync wrote, and refuse other paths."""
+    client.post("/sync", auth=AUTH, headers=HTMX)
+    wait_for_sync(server)
+    overview = client.get("/", auth=AUTH).text
+    assert "/reports/electricity_IT001E00000001/consumi_settimanali.html" in overview
+    page = client.get("/reports/electricity_IT001E00000001/consumi_settimanali.html", auth=AUTH)
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert client.get("/reports/electricity_IT001E00000001/other.html", auth=AUTH).status_code == 404
+    assert client.get("/reports/..%2F..%2Fhera.db/consumi_settimanali.html", auth=AUTH).status_code == 404
+
+
+def test_labels_are_escaped(server, client, conn):
+    """Escape what users typed, such as a supply label, in the pages."""
+    client.post("/sync", auth=AUTH, headers=HTMX)
+    wait_for_sync(server)
+    with conn:
+        conn.execute("UPDATE supplies SET label = '<script>alert(1)</script>'")
+    text = client.get("/", auth=AUTH).text
+    assert "<script>alert(1)</script>" not in text and "&lt;script&gt;" in text
+
+
+def test_security_headers(client):
+    """Send headers that keep the pages out of frames and stop content sniffing."""
+    headers = client.get("/healthz").headers
+    assert headers["x-frame-options"] == "DENY" and headers["x-content-type-options"] == "nosniff"
+
+
+def test_without_password_the_pages_are_open(data, inbox):
+    """Serve the pages without a password when none is set (only allowed on loopback)."""
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox)).app()) as client:
+        assert client.get("/").status_code == 200
+        assert "No daily schedule" in client.get("/sync/status").text
+
+
+def test_serve_refuses_a_network_address_without_password(monkeypatch, data, capsys):
+    """Refuse to listen beyond this machine without a UI password."""
+    for name in ("HERA_UI_PASSWORD", "HERA_UI_PASSWORD_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    assert main(["--data-dir", str(data.root), "serve", "--host", "0.0.0.0"]) == 2
+    assert "needs a UI password" in capsys.readouterr().err
+
+
+def test_ui_password_from_file_or_environment(tmp_path):
+    """Read the UI password from a file first, else from the environment."""
+    secret = tmp_path / "pw"
+    secret.write_text(PASSWORD + "\n")
+    assert ui_password({"HERA_UI_PASSWORD_FILE": str(secret), "HERA_UI_PASSWORD": "x"}) == PASSWORD
+    assert ui_password({"HERA_UI_PASSWORD": "x"}) == "x"
+    assert ui_password({}) is None
+    secret.write_text("\n")
+    with pytest.raises(ValueError, match="empty"):
+        ui_password({"HERA_UI_PASSWORD_FILE": str(secret)})
+
+
+@pytest.mark.parametrize(
+    ("host", "loopback"), [("127.0.0.1", True), ("localhost", True), ("::1", True), ("0.0.0.0", False), ("nas", False)]
+)
+def test_loopback_addresses(host, loopback):
+    """Tell the addresses that only this machine can reach."""
+    assert is_loopback(host) is loopback

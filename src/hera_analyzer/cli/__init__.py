@@ -17,6 +17,7 @@ from hera_analyzer.cli.archive import (
 from hera_analyzer.cli.base import Command, Console
 from hera_analyzer.cli.outputs import ExportCommand, ReportCommand
 from hera_analyzer.cli.portal_commands import LoginCheckCommand, PortalGroup, SyncCommand
+from hera_analyzer.cli.server_commands import ServeCommand
 from hera_analyzer.config import DataDir
 
 
@@ -40,6 +41,7 @@ class App:
             ReportCommand(),
             ExportCommand(),
             PortalGroup([LoginCheckCommand(), SyncCommand(console)]),
+            ServeCommand(),
             DumpTextCommand(),
         ]
 
