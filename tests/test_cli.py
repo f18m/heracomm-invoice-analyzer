@@ -1,3 +1,5 @@
+"""The `hera` command line, end to end. All data is made up."""
+
 import csv
 import json
 import re
@@ -6,15 +8,16 @@ import sys
 from datetime import date
 
 from conftest import POD, flat_bill, gas_bill, legacy_bill, make_pdf
-
 from hera_analyzer.cli import main
 
 
 def hera(data, *args):
+    """Run `hera` on the test's data folder and return its exit code."""
     return main(["--data-dir", str(data.root), *args])
 
 
 def test_import_list_report_export(data, tmp_path, capsys):
+    """Import, list, report and export through the command line."""
     for i, (start, end) in enumerate([(date(2025, 1, 1), date(2025, 6, 30)), (date(2025, 7, 1), date(2025, 12, 31))]):
         make_pdf(tmp_path / "in" / f"b{i}.pdf", [flat_bill(start, end)])
 
@@ -42,6 +45,7 @@ def test_import_list_report_export(data, tmp_path, capsys):
 
 
 def test_check_exit_code_reflects_errors(data, tmp_path):
+    """Exit `hera check` with 1 when a check finds an error."""
     make_pdf(tmp_path / "in" / "ok.pdf", [legacy_bill()])
     hera(data, "import", str(tmp_path / "in"))
     assert hera(data, "check") == 0
@@ -52,16 +56,21 @@ def test_check_exit_code_reflects_errors(data, tmp_path):
 
 
 def test_missing_input_path_fails(data, tmp_path, capsys):
+    """Fail with exit code 2 on an import path that does not exist."""
     assert hera(data, "import", str(tmp_path / "nope")) == 2
     assert "not a PDF, ZIP or folder" in capsys.readouterr().err
 
 
 def test_data_dir_from_environment(tmp_path):
+    """Take the data folder from HERA_DATA_DIR."""
     make_pdf(tmp_path / "in" / "a.pdf", [legacy_bill()])
     env_dir = tmp_path / "from-env"
     result = subprocess.run(
         [sys.executable, "-m", "hera_analyzer", "import", str(tmp_path / "in")],
-        env={"HERA_DATA_DIR": str(env_dir), "PATH": ""}, capture_output=True, text=True, cwd=tmp_path,
+        env={"HERA_DATA_DIR": str(env_dir), "PATH": ""},
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
     )
     assert result.returncode == 0, result.stderr
     assert (env_dir / "hera.db").exists()
@@ -69,6 +78,7 @@ def test_data_dir_from_environment(tmp_path):
 
 
 def test_supplies_label_report_and_stdout_export(data, tmp_path, capsys, monkeypatch):
+    """Label a supply, report on it and export a view to standard output."""
     monkeypatch.chdir(tmp_path)
     make_pdf(tmp_path / "in" / "a.pdf", [legacy_bill(), gas_bill()])
     hera(data, "import", str(tmp_path / "in"))

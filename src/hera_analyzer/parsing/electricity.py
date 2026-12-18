@@ -3,10 +3,12 @@
 Two layouts are known: the legacy one ("Periodo: dal ... al ...") and the one used
 from late 2025 ("Periodo oggetto di fatturazione: dal ... al ...").
 """
+
 from __future__ import annotations
 
 import re
 
+from hera_analyzer.models import Utility
 from hera_analyzer.parsing import ParsedValue
 from hera_analyzer.parsing.hera import (  # noqa: F401  (re-exported for callers and tests)
     GAS_HEADER,
@@ -21,7 +23,7 @@ from hera_analyzer.parsing.hera import (  # noqa: F401  (re-exported for callers
 ELECTRICITY_MARKERS = (
     "Bolletta energia elettrica",
     "Energia elettrica",
-    "Scontrino dell’energia",
+    "Scontrino dell’energia",  # noqa: RUF001 (the bill prints a typographic apostrophe)
     "Scontrino dell'energia",
 )
 
@@ -62,12 +64,14 @@ SUPPLY_RE = [
 
 
 class ElectricityParser(HeraBillParser):
+    """Reads electricity bills, both layouts."""
+
     name = "electricity"
     # 2: sections start at a billing period (no spurious cover section), supply POD,
     #    issue date, cost-only adjustment sections
     # 3: leaves 2026-layout gas bills (no "Bolletta gas" header) to the gas parser
     version = 3
-    utility = "electricity"
+    utility = Utility.ELECTRICITY
     unit = "kWh"
     cost_re = COST_RE
     consumption_re = CONSUMPTION_RE
@@ -75,12 +79,17 @@ class ElectricityParser(HeraBillParser):
     materia_line = "materia_energia_eur"
 
     def is_own_page(self, page: str) -> bool:
+        """Tell whether a page belongs to an electricity bill: every page but the gas ones."""
         return not is_gas_page(page)
 
     def is_own_section(self, text: str) -> bool:
-        # a section of another utility not recognised as such (e.g. water) is not ours
+        """Tell whether a section is an electricity bill.
+
+        A section of another utility not recognised as such (e.g. water) is not ours.
+        """
         return any(marker in text for marker in ELECTRICITY_MARKERS)
 
-    def consumption_values(self, match: re.Match) -> tuple[float | None, dict]:
+    def consumption_values(self, match: re.Match[str]) -> tuple[float | None, dict[str, ParsedValue]]:
+        """Read F1, F2+F3 and the total kWh; the total is the period's quantity."""
         f1, f23, total = (italian_number(match.group(i)) for i in (1, 2, 3))
         return total, {"f1_kwh": ParsedValue(f1, "kWh"), "f23_kwh": ParsedValue(f23, "kWh")}

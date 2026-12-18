@@ -5,8 +5,10 @@ gas", with cost lines that mirror the electricity ones. From late 2025 (layout h
 gas comes in its own PDF, every page headed "Gas" and its page number; its "Scontrino
 dell'energia" has a consumption quota, a fixed quota, other items, and taxes.
 """
+
 from __future__ import annotations
 
+from hera_analyzer.models import Utility
 from hera_analyzer.parsing.hera import LAYOUT_2026, LEGACY, HeraBillParser, is_gas_page
 
 _LEGACY_COSTS = {
@@ -31,20 +33,23 @@ COST_RE = {LEGACY: _LEGACY_COSTS, LAYOUT_2026: _2026_COSTS}
 # billed consumption in standard cubic metres
 CONSUMPTION_RE = {
     LEGACY: [r"Consumo fatturato\s*\(Standard metri cubi\)\s*([-\d.,]+)\s*Smc"],
-    LAYOUT_2026: [r"Consumo fatturato\s*\(Standard metri cubi\)\s*([-\d.,]+)\s*Smc",
-                  r"Consumo totale fatturato del periodo:\s*([-\d.,]+)\s*Smc"],
+    LAYOUT_2026: [
+        r"Consumo fatturato\s*\(Standard metri cubi\)\s*([-\d.,]+)\s*Smc",
+        r"Consumo totale fatturato del periodo:\s*([-\d.,]+)\s*Smc",
+    ],
 }
 
 # "PDR (Punto di riconsegna): 01234567890123" (legacy), "Punto di riconsegna (PDR):\n0123..." (2026)
-SUPPLY_RE = [r"PDR\s*\(Punto di riconsegna\)\s*:?\s*(\d{14})",
-             r"Punto di riconsegna\s*\(PDR\)\s*:?\s*(\d{14})"]
+SUPPLY_RE = [r"PDR\s*\(Punto di riconsegna\)\s*:?\s*(\d{14})", r"Punto di riconsegna\s*\(PDR\)\s*:?\s*(\d{14})"]
 
 
 class GasParser(HeraBillParser):
+    """Reads gas bills, both layouts."""
+
     name = "gas"
     # 2: the 2026 layout
     version = 2
-    utility = "gas"
+    utility = Utility.GAS
     unit = "Smc"
     cost_re = COST_RE
     consumption_re = CONSUMPTION_RE
@@ -52,4 +57,5 @@ class GasParser(HeraBillParser):
     materia_line = "materia_gas_eur"
 
     def is_own_page(self, page: str) -> bool:
+        """Tell whether a page belongs to a gas bill."""
         return is_gas_page(page)
