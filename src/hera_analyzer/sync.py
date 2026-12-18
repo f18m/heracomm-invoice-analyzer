@@ -16,6 +16,7 @@ Every bundle is recorded in portal_bills with its services and cancellation stat
 the portal can change after the fact; a cancelled bill's periods are then not counted
 (view v_cancelled_periods). Nothing is ever sent to the portal but reads.
 """
+
 from __future__ import annotations
 
 import re
@@ -23,13 +24,14 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date
+from enum import StrEnum
 from pathlib import Path
-from typing import Callable
 
-from hera_analyzer.config import DataDir
-from hera_analyzer.importer import RunOutcome, import_file
+from hera_analyzer.importer import Importer, RunOutcome, utc_now
+from hera_analyzer.models import DocumentSource
 from hera_analyzer.portal import SERVICE_UTILITY, Account, Bill, PortalClient, PortalError, contract_codes
 
 # A portal bill and an imported document are the same bill if they share a supply code and
@@ -41,201 +43,420 @@ MATCH_DAYS = 7
 PAUSE_S = 1.0
 
 
-@dataclass
+class SyncAction(StrEnum):
+    """What the sync did with one portal bill; also its status in portal_bills, but for KNOWN and DOWNLOAD."""
+
+    OUT_OF_SCOPE = "out_of_scope"
+    KNOWN = "known"
+    MATCHED = "matched"
+    DOWNLOAD = "download"
+    DOWNLOADED = "downloaded"
+    UNAVAILABLE = "unavailable"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
 class Download:
+    """A bill downloaded, or to download in a dry run.
+
+    Attributes:
+        issued: The bill's issue date.
+        services: The service types billed.
+        periods: Billed periods read from it; None when it failed or was not attempted.
+        message: Why it failed; in a dry run, why no imported bill matched.
+    """
+
     issued: date | None
     services: tuple[str, ...]
-    periods: int | None = None   # None: failed or not attempted
-    message: str | None = None   # dry run: why no imported bill matched
+    periods: int | None = None
+    message: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class SyncReport:
+    """What the sync of one account did.
+
+    Attributes:
+        account: The account's name.
+        profiles: Customer profiles read.
+        listed: Bills listed by the portal.
+        first_issued: Issue date of the oldest bill listed.
+        last_issued: Issue date of the newest bill listed.
+        actions: Number of bills per action taken.
+        cancelled: Number of in-scope bills per cancellation state.
+        downloads: The bills downloaded.
+        planned: In a dry run, the bills that would be downloaded.
+        imported_documents: Imported documents with at least one period.
+        matchable_documents: Those of them with a supply code and an issue date.
+        runs: The parser runs on the downloaded bills.
+    """
+
     account: str
     profiles: int = 0
     listed: int = 0
     first_issued: date | None = None
     last_issued: date | None = None
-    actions: Counter = field(default_factory=Counter)      # action -> number of bundles
-    cancelled: Counter = field(default_factory=Counter)    # reversion state -> bundles in scope
+    actions: Counter[str] = field(default_factory=Counter)
+    cancelled: Counter[str] = field(default_factory=Counter)
     downloads: list[Download] = field(default_factory=list)
-    planned: list[Download] = field(default_factory=list)   # dry run: what would be downloaded
-    imported_documents: int = 0   # documents with at least one period
-    matchable_documents: int = 0  # ...of which with a POD/PDR and an issue date
+    planned: list[Download] = field(default_factory=list)
+    imported_documents: int = 0
+    matchable_documents: int = 0
     runs: list[RunOutcome] = field(default_factory=list)
 
 
+@dataclass(frozen=True, slots=True)
+class ImportedBill:
+    """An imported bill as the matcher sees it.
+
+    Attributes:
+        document_id: The document's id.
+        code: One of its supply codes, normalized.
+        issued: Its issue date.
+    """
+
+    document_id: int
+    code: str
+    issued: date
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What happened to one portal bill: the action, and what portal_bills records.
+
+    Attributes:
+        action: The action taken.
+        status: The status recorded; None in a dry run.
+        message: The message recorded.
+        document_id: The document the portal bill is linked to.
+    """
+
+    action: SyncAction
+    status: str | None
+    message: str | None = None
+    document_id: int | None = None
+
+
 def normalize_code(code: str) -> str:
-    """POD/PDR codes as printed on bills and as listed by the portal can differ in case,
-    spacing and a PDR's leading zeros."""
+    """Normalize a POD/PDR code for comparison.
+
+    Codes as printed on bills and as listed by the portal can differ in case, spacing and a
+    PDR's leading zeros.
+
+    Args:
+        code: The code.
+
+    Returns:
+        The code without spaces, in uppercase, without leading zeros if all digits.
+    """
     code = re.sub(r"\s+", "", code).upper()
     return (code.lstrip("0") or "0") if code.isdigit() else code
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _imported(conn: sqlite3.Connection) -> list[tuple[int, str, date]]:
-    """(document, supply code, issue date) of every imported bill that has both."""
-    rows = conn.execute(
-        "SELECT DISTINCT document_id, supply_code, issue_date FROM v_periods"
-        " WHERE supply_code IS NOT NULL AND issue_date IS NOT NULL"
-    ).fetchall()
-    return [(r["document_id"], normalize_code(r["supply_code"]), date.fromisoformat(r["issue_date"])) for r in rows]
-
-
 def code_shape(code: str) -> str:
-    """A code's format without its value: letters as A, digits as 9, the rest kept."""
+    """Return a code's format without its value: letters as A, digits as 9, the rest kept."""
     return re.sub(r"\d", "9", re.sub(r"[A-Za-z]", "A", code))
 
 
-def no_match_reason(bill: Bill, imported: list[tuple[int, str, date]]) -> str:
-    """Why find_match found nothing, in words without codes (for the dry run)."""
-    if bill.issued is None:
-        return "the portal gives no issue date"
-    codes = {normalize_code(c) for c in bill.supply_codes}
-    if not codes:
-        return "the portal lists no POD/PDR for it or its contracts"
-    same_supply = [abs((issued - bill.issued).days) for _, code, issued in imported if code in codes]
-    if not same_supply:
-        local = sorted({code_shape(code) for _, code, _ in imported})
-        return (f"no imported bill has its POD/PDR; portal code looks like {'/'.join(sorted(map(code_shape, codes)))}, "
-                f"imported ones like {'/'.join(local) or 'nothing'}")
-    nearest = min(same_supply)
-    if nearest <= MATCH_DAYS:
-        return "the imported bill with its POD/PDR and date is already linked to another portal bill"
-    return f"nearest imported bill with its POD/PDR is {nearest} days away"
+class BillMatcher:
+    """Finds the imported document that is a given portal bill."""
 
+    def __init__(self, imported: list[ImportedBill], taken: set[int] | None = None) -> None:
+        """Match against these imported bills.
 
-def find_match(bill: Bill, imported: list[tuple[int, str, date]], taken: set[int]) -> int | None:
-    """The imported document that is this portal bill, if any: same supply, closest issue
-    date within MATCH_DAYS, not already linked to another portal bill."""
-    if bill.issued is None:
-        return None
-    codes = {normalize_code(c) for c in bill.supply_codes}
-    candidates = sorted(
-        (abs((issued - bill.issued).days), document_id)
-        for document_id, code, issued in imported
-        if code in codes and document_id not in taken and abs((issued - bill.issued).days) <= MATCH_DAYS
-    )
-    return candidates[0][1] if candidates else None
+        Args:
+            imported: The imported bills with a supply code and an issue date.
+            taken: Documents already linked to a portal bill, never matched again.
+        """
+        self.imported = imported
+        self.taken = set() if taken is None else taken
 
+    def find(self, bill: Bill) -> int | None:
+        """Return the imported document that is this portal bill, if any.
 
-def _record(conn, account: str, profile_id: str, bill: Bill, status: str, message: str | None,
-            document_id: int | None) -> None:
-    now = _now()
-    with conn:
-        conn.execute(
-            "INSERT INTO portal_bills (account, profile_id, bill_id_refs, issue_date, due_date, amount_eur,"
-            " supply_codes, document_type, document_available, reversion_state, status, message, document_id,"
-            " first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT (account, profile_id, bill_id_refs) DO UPDATE SET"
-            " issue_date = excluded.issue_date, due_date = excluded.due_date, amount_eur = excluded.amount_eur,"
-            " supply_codes = excluded.supply_codes, document_type = excluded.document_type,"
-            " document_available = excluded.document_available, reversion_state = excluded.reversion_state,"
-            " status = excluded.status, message = excluded.message, document_id = excluded.document_id,"
-            " last_seen = excluded.last_seen",
-            (account, profile_id, bill.ids, bill.issued and bill.issued.isoformat(), bill.due and bill.due.isoformat(),
-             bill.amount, ",".join(bill.supply_codes) or None, bill.document_type,
-             None if bill.document_available is None else int(bill.document_available), bill.reversion_state,
-             status, message, document_id, now, now),
+        It is the one of the same supply with the closest issue date within MATCH_DAYS, not
+        already linked to another portal bill.
+
+        Args:
+            bill: The portal bill, with its supply codes.
+
+        Returns:
+            The document's id, or None.
+        """
+        if bill.issued is None:
+            return None
+        codes = {normalize_code(c) for c in bill.supply_codes}
+        candidates = sorted(
+            (abs((b.issued - bill.issued).days), b.document_id)
+            for b in self.imported
+            if b.code in codes and b.document_id not in self.taken and abs((b.issued - bill.issued).days) <= MATCH_DAYS
         )
-        portal_bill_id = conn.execute(
-            "SELECT id FROM portal_bills WHERE account = ? AND profile_id = ? AND bill_id_refs = ?",
-            (account, profile_id, bill.ids)).fetchone()["id"]
-        conn.execute("DELETE FROM portal_bill_services WHERE portal_bill_id = ?", (portal_bill_id,))
-        conn.executemany(
-            "INSERT INTO portal_bill_services (portal_bill_id, type, utility, bill_id_ref, amount_eur,"
-            " reverser_bill_id, reverser_bill_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(portal_bill_id, s.type, SERVICE_UTILITY.get(s.type), s.bill_id_ref, s.amount, s.reverser_bill_id,
-              s.reverser_bill_date and s.reverser_bill_date.isoformat()) for s in bill.service_lines],
+        return candidates[0][1] if candidates else None
+
+    def take(self, document_id: int) -> None:
+        """Mark a document as linked to a portal bill."""
+        self.taken.add(document_id)
+
+    def no_match_reason(self, bill: Bill) -> str:
+        """Say why `find` found nothing, in words without codes (for the dry run)."""
+        if bill.issued is None:
+            return "the portal gives no issue date"
+        codes = {normalize_code(c) for c in bill.supply_codes}
+        if not codes:
+            return "the portal lists no POD/PDR for it or its contracts"
+        same_supply = [abs((b.issued - bill.issued).days) for b in self.imported if b.code in codes]
+        if not same_supply:
+            local = sorted({code_shape(b.code) for b in self.imported})
+            return (
+                f"no imported bill has its POD/PDR; portal code looks like {'/'.join(sorted(map(code_shape, codes)))}, "
+                f"imported ones like {'/'.join(local) or 'nothing'}"
+            )
+        nearest = min(same_supply)
+        if nearest <= MATCH_DAYS:
+            return "the imported bill with its POD/PDR and date is already linked to another portal bill"
+        return f"nearest imported bill with its POD/PDR is {nearest} days away"
+
+
+class PortalBillStore:
+    """Owns the portal_bills and portal_bill_services tables, and reads what the matcher needs."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        """Work on this database.
+
+        Args:
+            conn: The database connection.
+        """
+        self.conn = conn
+
+    def imported_bills(self) -> list[ImportedBill]:
+        """Return every imported bill that has a supply code and an issue date."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT document_id, supply_code, issue_date FROM v_periods"
+            " WHERE supply_code IS NOT NULL AND issue_date IS NOT NULL"
+        ).fetchall()
+        return [
+            ImportedBill(r["document_id"], normalize_code(r["supply_code"]), date.fromisoformat(r["issue_date"]))
+            for r in rows
+        ]
+
+    def imported_documents(self) -> int:
+        """Return the number of imported documents with at least one period."""
+        count: int = self.conn.execute("SELECT COUNT(DISTINCT document_id) FROM v_periods").fetchone()[0]
+        return count
+
+    def linked_documents(self) -> set[int]:
+        """Return the documents already linked to a portal bill."""
+        return {
+            r[0]
+            for r in self.conn.execute("SELECT DISTINCT document_id FROM portal_bills WHERE document_id IS NOT NULL")
+        }
+
+    def known(self, account: str, profile_id: str, bill: Bill) -> sqlite3.Row | None:
+        """Return the recorded status, message and document of a portal bill, if recorded."""
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT status, message, document_id FROM portal_bills"
+            " WHERE account = ? AND profile_id = ? AND bill_id_refs = ?",
+            (account, profile_id, bill.ids),
+        ).fetchone()
+        return row
+
+    def record(self, account: str, profile_id: str, bill: Bill, outcome: Outcome) -> None:
+        """Record a portal bill, its services and what the sync did with it.
+
+        Args:
+            account: The account's name.
+            profile_id: The customer profile's id.
+            bill: The portal bill.
+            outcome: What the sync did.
+        """
+        now = utc_now()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO portal_bills (account, profile_id, bill_id_refs, issue_date, due_date, amount_eur,"
+                " supply_codes, document_type, document_available, reversion_state, status, message, document_id,"
+                " first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (account, profile_id, bill_id_refs) DO UPDATE SET"
+                " issue_date = excluded.issue_date, due_date = excluded.due_date, amount_eur = excluded.amount_eur,"
+                " supply_codes = excluded.supply_codes, document_type = excluded.document_type,"
+                " document_available = excluded.document_available, reversion_state = excluded.reversion_state,"
+                " status = excluded.status, message = excluded.message, document_id = excluded.document_id,"
+                " last_seen = excluded.last_seen",
+                (
+                    account,
+                    profile_id,
+                    bill.ids,
+                    bill.issued and bill.issued.isoformat(),
+                    bill.due and bill.due.isoformat(),
+                    bill.amount,
+                    ",".join(bill.supply_codes) or None,
+                    bill.document_type,
+                    None if bill.document_available is None else int(bill.document_available),
+                    bill.reversion_state,
+                    outcome.status,
+                    outcome.message,
+                    outcome.document_id,
+                    now,
+                    now,
+                ),
+            )
+            portal_bill_id = self.conn.execute(
+                "SELECT id FROM portal_bills WHERE account = ? AND profile_id = ? AND bill_id_refs = ?",
+                (account, profile_id, bill.ids),
+            ).fetchone()["id"]
+            self.conn.execute("DELETE FROM portal_bill_services WHERE portal_bill_id = ?", (portal_bill_id,))
+            self.conn.executemany(
+                "INSERT INTO portal_bill_services (portal_bill_id, type, utility, bill_id_ref, amount_eur,"
+                " reverser_bill_id, reverser_bill_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        portal_bill_id,
+                        s.type,
+                        SERVICE_UTILITY.get(s.type),
+                        s.bill_id_ref,
+                        s.amount,
+                        s.reverser_bill_id,
+                        s.reverser_bill_date and s.reverser_bill_date.isoformat(),
+                    )
+                    for s in bill.service_lines
+                ],
+            )
+
+
+class PortalSync:
+    """Brings the bills of portal accounts into the archive (`hera portal sync`)."""
+
+    def __init__(
+        self,
+        importer: Importer,
+        client: PortalClient,
+        *,
+        pause: float | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        on_download: Callable[[Download], None] | None = None,
+    ) -> None:
+        """Sync through this client into this importer's database.
+
+        Args:
+            importer: Imports the downloaded PDFs; its connection holds the portal tables.
+            client: The portal client.
+            pause: Seconds between two downloads (default: PAUSE_S).
+            sleep: Waits; tests pass a fake.
+            on_download: Called after each download, e.g. to print progress.
+        """
+        self.importer = importer
+        self.client = client
+        self.store = PortalBillStore(importer.conn)
+        self.pause = PAUSE_S if pause is None else pause
+        self.sleep = sleep
+        self.on_download = on_download
+        self._downloaded_before = False
+
+    def sync(self, account: Account, *, dry_run: bool = False) -> SyncReport:
+        """Sync one account.
+
+        A failed download is recorded and the sync goes on. With dry_run nothing is
+        downloaded or written: the report's actions say what would happen ("download" for
+        the bills to fetch).
+
+        Args:
+            account: The account.
+            dry_run: Only say what would be done.
+
+        Returns:
+            What was done.
+
+        Raises:
+            PortalError: If signing in or listing the bills fails.
+        """
+        report = SyncReport(account.name)
+        client = self.client
+        self._downloaded_before = False
+        client.login(account.credentials)
+        profiles = client.profiles()
+        report.profiles = len(profiles)
+        imported = self.store.imported_bills()
+        report.imported_documents = self.store.imported_documents()
+        report.matchable_documents = len({b.document_id for b in imported})
+        matcher = BillMatcher(imported, self.store.linked_documents())
+
+        for profile in profiles:
+            profile_id = str(profile.get("id", ""))
+            bills, _ = client.bills(profile_id)
+            codes_by_contract = contract_codes(client.contracts(profile_id))
+            for listed in bills:
+                bill = listed
+                if not bill.supply_codes:
+                    bill = replace(
+                        bill,
+                        supply_codes=tuple(
+                            sorted({code for c in bill.contract_ids for code in codes_by_contract.get(c, ())})
+                        ),
+                    )
+                report.listed += 1
+                if bill.issued:
+                    report.first_issued = min(filter(None, [report.first_issued, bill.issued]))
+                    report.last_issued = max(filter(None, [report.last_issued, bill.issued]))
+                outcome = self._handle(account, profile_id, bill, matcher, report, dry_run)
+                report.actions[outcome.action] += 1
+                if outcome.document_id is not None:
+                    matcher.take(outcome.document_id)
+                if not dry_run:
+                    self.store.record(account.name, profile_id, bill, outcome)
+        return report
+
+    def _handle(
+        self, account: Account, profile_id: str, bill: Bill, matcher: BillMatcher, report: SyncReport, dry_run: bool
+    ) -> Outcome:
+        """Decide what to do with one portal bill, and do it."""
+        known = self.store.known(account.name, profile_id, bill)
+        in_scope = bool(bill.utilities) or not bill.services  # no service listed: look at the PDF
+        if in_scope and bill.cancelled_utilities():
+            report.cancelled[bill.reversion_state or "cancelled"] += 1
+
+        if not in_scope:
+            return Outcome(SyncAction.OUT_OF_SCOPE, SyncAction.OUT_OF_SCOPE)
+        if known and known["document_id"] is not None:
+            return Outcome(SyncAction.KNOWN, known["status"], known["message"], known["document_id"])
+        if (match := matcher.find(bill)) is not None:
+            return Outcome(SyncAction.MATCHED, SyncAction.MATCHED, None, match)
+        if bill.document_available is False:
+            return Outcome(SyncAction.UNAVAILABLE, SyncAction.UNAVAILABLE)
+        if dry_run:
+            report.planned.append(Download(bill.issued, bill.services, message=matcher.no_match_reason(bill)))
+            return Outcome(SyncAction.DOWNLOAD, None)
+        if self._downloaded_before and self.pause:
+            self.sleep(self.pause)
+        self._downloaded_before = True
+        outcome, runs = self._download(profile_id, bill)
+        report.runs.extend(runs)
+        done = Download(
+            bill.issued,
+            bill.services,
+            sum(r.periods for r in runs) if outcome.action != SyncAction.FAILED else None,
+            outcome.message,
         )
+        report.downloads.append(done)
+        if self.on_download:
+            self.on_download(done)
+        return outcome
 
+    def _download(self, profile_id: str, bill: Bill) -> tuple[Outcome, list[RunOutcome]]:
+        """Fetch and import one bundle's PDF.
 
-def _download(conn, data: DataDir, client: PortalClient, profile_id: str, bill: Bill
-              ) -> tuple[str, str | None, int | None, list[RunOutcome]]:
-    """Fetch and import one bundle's PDF: (status, message, document id, parser runs)."""
-    try:
-        content, suggested = client.bill_pdf(profile_id, bill)
-    except PortalError as exc:
-        return "failed", str(exc), None, []
-    name = suggested or f"hera_{bill.issued.isoformat() if bill.issued else 'undated'}.pdf"
-    if not name.lower().endswith(".pdf"):
-        name += ".pdf"
-    with tempfile.TemporaryDirectory() as scratch:
-        path = Path(scratch) / "bill.pdf"
-        path.write_bytes(content)
-        document_id, runs = import_file(conn, data, path, source="portal", name=name)
-    if runs is None:  # the very same file was imported before
-        return "matched", "same file as one already imported", document_id, []
-    return "downloaded", None, document_id, runs
-
-
-def sync_account(conn: sqlite3.Connection, data: DataDir, client: PortalClient, account: Account, *,
-                 dry_run: bool = False, pause: float | None = None, sleep: Callable[[float], None] = time.sleep,
-                 on_download: Callable[[Download], None] | None = None) -> SyncReport:
-    """Sync one account. Sign-in and listing errors raise PortalError; a failed download is
-    recorded and the sync goes on. With dry_run nothing is downloaded or written: the
-    report's actions say what would happen ("download" for the bills to fetch)."""
-    report = SyncReport(account.name)
-    pause = PAUSE_S if pause is None else pause
-    client.login(account.credentials)
-    profiles = client.profiles()
-    report.profiles = len(profiles)
-    imported = _imported(conn)
-    report.imported_documents = conn.execute("SELECT COUNT(DISTINCT document_id) FROM v_periods").fetchone()[0]
-    report.matchable_documents = len({document_id for document_id, _, _ in imported})
-    taken = {r[0] for r in conn.execute("SELECT DISTINCT document_id FROM portal_bills WHERE document_id IS NOT NULL")}
-    downloaded_before = False
-
-    for profile in profiles:
-        profile_id = str(profile.get("id", ""))
-        bills, _ = client.bills(profile_id)
-        codes_by_contract = contract_codes(client.contracts(profile_id))
-        for bill in bills:
-            if not bill.supply_codes:
-                bill = replace(bill, supply_codes=tuple(sorted(
-                    {code for c in bill.contract_ids for code in codes_by_contract.get(c, ())})))
-            report.listed += 1
-            if bill.issued:
-                report.first_issued = min(filter(None, [report.first_issued, bill.issued]))
-                report.last_issued = max(filter(None, [report.last_issued, bill.issued]))
-            known = conn.execute(
-                "SELECT status, message, document_id FROM portal_bills"
-                " WHERE account = ? AND profile_id = ? AND bill_id_refs = ?",
-                (account.name, profile_id, bill.ids)).fetchone()
-            in_scope = bool(bill.utilities) or not bill.services  # no service listed: look at the PDF
-            if in_scope and bill.cancelled_utilities():
-                report.cancelled[bill.reversion_state or "cancelled"] += 1
-
-            if not in_scope:
-                action, status, message, document_id = "out_of_scope", "out_of_scope", None, None
-            elif known and known["document_id"] is not None:
-                action, status, message, document_id = "known", known["status"], known["message"], known["document_id"]
-            elif (match := find_match(bill, imported, taken)) is not None:
-                action, status, message, document_id = "matched", "matched", None, match
-            elif bill.document_available is False:
-                action, status, message, document_id = "unavailable", "unavailable", None, None
-            elif dry_run:
-                action, status, message, document_id = "download", None, None, None
-                report.planned.append(Download(bill.issued, bill.services,
-                                               message=no_match_reason(bill, imported)))
-            else:
-                if downloaded_before and pause:
-                    sleep(pause)
-                downloaded_before = True
-                status, message, document_id, runs = _download(conn, data, client, profile_id, bill)
-                action = status
-                report.runs.extend(runs)
-                done = Download(bill.issued, bill.services,
-                                sum(r.periods for r in runs) if status != "failed" else None, message)
-                report.downloads.append(done)
-                if on_download:
-                    on_download(done)
-            report.actions[action] += 1
-            if document_id is not None:
-                taken.add(document_id)
-            if not dry_run:
-                _record(conn, account.name, profile_id, bill, status, message, document_id)
-    return report
+        Returns:
+            The outcome, and the parser runs on the PDF.
+        """
+        try:
+            content, suggested = self.client.bill_pdf(profile_id, bill)
+        except PortalError as exc:
+            return Outcome(SyncAction.FAILED, SyncAction.FAILED, str(exc)), []
+        name = suggested or f"hera_{bill.issued.isoformat() if bill.issued else 'undated'}.pdf"
+        if not name.lower().endswith(".pdf"):
+            name += ".pdf"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "bill.pdf"
+            path.write_bytes(content)
+            document_id, runs = self.importer.import_file(path, source=DocumentSource.PORTAL, name=name)
+        if runs is None:  # the very same file was imported before
+            return Outcome(SyncAction.MATCHED, SyncAction.MATCHED, "same file as one already imported", document_id), []
+        return Outcome(SyncAction.DOWNLOADED, SyncAction.DOWNLOADED, None, document_id), runs

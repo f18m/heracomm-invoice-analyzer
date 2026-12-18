@@ -1,3 +1,5 @@
+"""Shared fixtures and made-up bills. Nothing here comes from a real bill."""
+
 from datetime import date
 from pathlib import Path
 
@@ -5,7 +7,7 @@ import pymupdf
 import pytest
 
 from hera_analyzer.config import DataDir
-from hera_analyzer.db import connect
+from hera_analyzer.db import Database
 
 # Hand-written text shaped like the Hera bill layouts the parsers target.
 # Not taken from a real bill: names, codes and amounts are made up.
@@ -15,9 +17,21 @@ POD_2 = "IT001E00000002"
 PDR = "00000000000001"
 
 
-def legacy_bill(start="01.01.2025", end="28.02.2025", f1="120", f23="230", total_kwh="350",
-                materia="61,25", trasporto="40,10", oneri="12,00", imposte="30,50", totale="143,85",
-                pod=POD, issued="10.03.2025"):
+def legacy_bill(
+    start="01.01.2025",
+    end="28.02.2025",
+    f1="120",
+    f23="230",
+    total_kwh="350",
+    materia="61,25",
+    trasporto="40,10",
+    oneri="12,00",
+    imposte="30,50",
+    totale="143,85",
+    pod=POD,
+    issued="10.03.2025",
+):
+    """Return the text of a made-up electricity bill page in the legacy layout."""
     lines = [
         "Bolletta energia elettrica",
         f"Periodo: dal {start} al {end}",
@@ -35,6 +49,7 @@ def legacy_bill(start="01.01.2025", end="28.02.2025", f1="120", f23="230", total
 
 
 def bill_2026(start="01.03.2026", end="30.04.2026", pod=POD):
+    """Return the text of a made-up electricity bill page in the 2026 layout."""
     return f"""Energia elettrica
 Data emissione:
 15.05.2026
@@ -51,13 +66,28 @@ Totale bolletta 145,00 €
 
 
 def gas_bill_2026(start="01.02.2026", end="28.02.2026", pdr=PDR, consumed=True):
-    """A gas bill in the layout used from late 2025: one PDF per service, every page headed
-    "Gas" and its page number, no "Bolletta gas". Its generic text mentions electricity.
-    consumed=False: a summer month, 0 Smc and no "Quota per consumi" line."""
+    """Return the pages of a gas bill in the layout used from late 2025.
+
+    One PDF per service, every page headed "Gas" and its page number, no "Bolletta gas".
+    Its generic text mentions electricity.
+
+    Args:
+        start: First day billed, as printed.
+        end: Last day billed, as printed.
+        pdr: The supply's PDR.
+        consumed: False for a summer month: 0 Smc and no "Quota per consumi" line.
+    """
     smc = "17,267138" if consumed else "0,000000"
-    quota = ("Quota per consumi\n17,267138 Smc\n11,29 €\n0,653843 €/Smc\n"
-             "di cui spesa per la vendita di gas naturale*\n8,29 €\n") if consumed else ""
-    return [f"""Gas
+    quota = (
+        (
+            "Quota per consumi\n17,267138 Smc\n11,29 €\n0,653843 €/Smc\n"
+            "di cui spesa per la vendita di gas naturale*\n8,29 €\n"
+        )
+        if consumed
+        else ""
+    )
+    return [
+        f"""Gas
 pag.  1
 Informazioni bolletta
 Servizio fatturato:
@@ -71,7 +101,8 @@ Consumo totale fatturato del periodo:
 Totale da pagare:
 24,91 €
 Il punto di prelievo dell’energia elettrica (POD) o di riconsegna del gas naturale (PDR)
-""", f"""Gas
+""",
+        f"""Gas
 pag.  2
 Punto di riconsegna (PDR):
 {pdr}
@@ -85,30 +116,46 @@ Accise e IVA
 4,41 €
 Totale bolletta
 24,91 €
-""", f"""Gas
+""",
+        f"""Gas
 pag.  3
 Sintesi consumi fatturati
 Consumo fatturato (Standard metri cubi)
 {smc} Smc
-"""]
+""",
+    ]
 
 
 WATER_CONTRACT = "1234567890"
 
 
 def water_bill(first=False, contract=WATER_CONTRACT, with_waste=True):
-    """A water bill as Hera prints it from 2025 (made-up figures). first=True: the first
-    bill of a contract, with nothing to net out; otherwise it deducts the previous estimate.
-    with_waste: followed by a waste (TARI) bill with its own contract and total."""
+    """Return the pages of a water bill as Hera prints it from 2025 (made-up figures).
+
+    Args:
+        contract: The contract code printed on the bill.
+        first: The first bill of a contract, with nothing to net out; otherwise it deducts
+            the previous estimate.
+        with_waste: Followed by a waste (TARI) bill with its own contract and total.
+    """
     deduct_eur = "" if first else "Acconti precedenti riportati in detrazione\n-6,59 €\n"
     deduct_mc = "" if first else "Consumi detratti già fatturati in acconto\n-3,000 mc\n"
     total, vat_base, vat = ("44,11", "40,10", "4,01") if first else ("46,99", "42,72", "4,27")
     fixed, aqueduct, sewer, treatment, equalisation, leaks = (
-        ("2,62", "14,15", "5,89", "14,15", "2,01", "1,28") if first else ("3,58", "17,28", "7,20", "17,28", "2,49", "1,48"))
-    measured = ("Consumo rilevato dal 01.07.2025 al 10.08.2025 (41 giorni)\n15,000 mc\n" if first else
-                "Consumo rilevato dal 11.08.2025 al 29.09.2025 (50 giorni)\n16,000 mc\n")
-    estimated = ("Consumo stimato dal 11.08.2025 al 21.08.2025 (11 giorni)\n3,000 mc\n" if first else
-                 "Consumo stimato dal 30.09.2025 al 20.10.2025 (21 giorni)\n6,000 mc\n")
+        ("2,62", "14,15", "5,89", "14,15", "2,01", "1,28")
+        if first
+        else ("3,58", "17,28", "7,20", "17,28", "2,49", "1,48")
+    )
+    measured = (
+        "Consumo rilevato dal 01.07.2025 al 10.08.2025 (41 giorni)\n15,000 mc\n"
+        if first
+        else "Consumo rilevato dal 11.08.2025 al 29.09.2025 (50 giorni)\n16,000 mc\n"
+    )
+    estimated = (
+        "Consumo stimato dal 11.08.2025 al 21.08.2025 (11 giorni)\n3,000 mc\n"
+        if first
+        else "Consumo stimato dal 30.09.2025 al 20.10.2025 (21 giorni)\n6,000 mc\n"
+    )
     billed = "18,000" if first else "19,000"
     pages = [
         "Gentile cliente,\nla bolletta del servizio idrico integrato: acqua fognature e depurazione\n",
@@ -147,10 +194,13 @@ Totale contratto
     return pages
 
 
-def gas_bill(start="01.01.2025", end="28.02.2025", smc="80", materia="60,00", totale="99,00", pdr=PDR,
-             combined=False):
-    transport = ("Spesa per il trasporto, la gestione del contatore ed oneri di sistema\n15,00 €" if combined else
-                 "Spesa per il trasporto e la gestione del contatore\n10,00 €\nSpesa per oneri di sistema\n5,00 €")
+def gas_bill(start="01.01.2025", end="28.02.2025", smc="80", materia="60,00", totale="99,00", pdr=PDR, combined=False):
+    """Return the text of a made-up legacy gas bill page."""
+    transport = (
+        "Spesa per il trasporto, la gestione del contatore ed oneri di sistema\n15,00 €"
+        if combined
+        else "Spesa per il trasporto e la gestione del contatore\n10,00 €\nSpesa per oneri di sistema\n5,00 €"
+    )
     return f"""Bolletta gas
 Periodo: dal {start} al {end}
 PDR (Punto di riconsegna): {pdr}
@@ -189,29 +239,39 @@ def flat_bill(start: date, end: date, kwh_per_day=10.0, eur_per_day=2.0, pod=POD
     eur = f"{eur_per_day * days:.2f}".replace(".", ",")
     materia = f"{eur_per_day * days / 2:.2f}".replace(".", ",")
     kwh = f"{kwh_per_day * days:g}".replace(".", ",")
-    return legacy_bill(start=f"{start:%d.%m.%Y}", end=f"{end:%d.%m.%Y}", f1="0", f23=kwh, total_kwh=kwh,
-                       materia=materia, totale=eur, pod=pod)
+    return legacy_bill(
+        start=f"{start:%d.%m.%Y}",
+        end=f"{end:%d.%m.%Y}",
+        f1="0",
+        f23=kwh,
+        total_kwh=kwh,
+        materia=materia,
+        totale=eur,
+        pod=pod,
+    )
 
 
 @pytest.fixture
 def data(tmp_path) -> DataDir:
+    """Return a data folder in the test's temporary directory."""
     return DataDir(tmp_path / "data")
 
 
 @pytest.fixture
 def conn(data):
-    connection = connect(data.db_path)
+    """Yield a connection to a new, migrated database in the data folder."""
+    connection = Database.open(data.db_path).conn
     yield connection
     connection.close()
 
 
 def import_bills(conn, data: DataDir, folder: Path, bills: list[str]):
     """Write one single-page PDF per bill text and import them all."""
-    from hera_analyzer.analysis import rebuild_daily_usage
-    from hera_analyzer.importer import import_paths
+    from hera_analyzer.analysis import DailyUsage
+    from hera_analyzer.importer import Importer
 
     for index, text in enumerate(bills):
         make_pdf(folder / f"bill{index:02d}.pdf", [text])
-    report = import_paths(conn, data, [folder])
-    rebuild_daily_usage(conn)
+    report = Importer(conn, data).import_paths([folder])
+    DailyUsage(conn).rebuild()
     return report

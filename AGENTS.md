@@ -11,18 +11,21 @@ checks the data and writes reports; it can also download the bills from Hera's p
 
 ```
 src/hera_analyzer/
-  cli.py          command line (`hera ...`): argument parsing and output only
-  config.py       data folder (database, PDF archive, portal.toml)
-  db.py           SQLite connection and numbered migrations
+  cli/            command line (`hera ...`): App, one Command class per command, Console;
+                  argument parsing and output only
+  models.py       enums shared across the program (Utility, RunStatus, Severity, ...)
+  config.py       DataDir: data folder (database, PDF archive, portal.toml)
+  db.py           Database: SQLite connection and numbered migrations
   migrations/     NNNN_name.sql, applied in order; the v_* views are the read interface
-  importer.py     archive PDFs, run the parsers, store the periods
-  parsing/        one parser per utility (electricity, gas, water) and shared helpers
-  analysis.py     daily usage table rebuilt from the periods
-  checks.py       consistency checks (gaps, overlaps, prices, partial reads)
-  report.py       HTML reports (templates/*.j2)
-  export.py       CSV and PDF exports
-  portal.py       Hera portal API client
-  sync.py         portal bills -> archive
+  importer.py     Importer: archive PDFs, run the parsers; ExtractionStore: store the periods
+  parsing/        BillParser and one subclass per utility (electricity, gas, water); hera.py
+                  holds the helpers shared by the Hera layouts
+  analysis.py     DailyUsage: daily usage table rebuilt from the periods
+  checks.py       Checker and one Check class per check (gaps, overlaps, prices, partial reads)
+  report.py       ReportWriter: HTML reports (templates/*.j2)
+  export.py       CsvExporter, PdfExporter
+  portal.py       PortalClient: Hera portal API client
+  sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive
 tests/            pytest; conftest.py builds made-up bills as PDFs
 ```
 
