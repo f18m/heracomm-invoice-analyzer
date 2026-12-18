@@ -35,10 +35,16 @@ hera check                                # gaps, overlaps, misread values; exit
 hera report                               # weekly and yearly HTML pages per supply, in data/report/
 hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity-periods,
                                           # gas-periods, daily, yearly, checks; --out - for stdout
+hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_electricity-gas.pdf
+                                          # (--source portal: only those the portal sync downloaded)
 ```
 
 `make run FOLDER=<folder>` runs `import` and `report` in one go.
 
+- **Getting the PDFs back out.** The archive names files by their SHA-256; `hera export pdfs`
+  copies them to a folder named by issue date, utilities and supply labels (never a POD/PDR),
+  e.g. to move the bills `hera portal sync` downloaded to another computer and `hera import`
+  them there. Running it again copies only what is new and never overwrites a file.
 - **Importing is safe to repeat.** Each PDF is copied into the archive under its SHA-256, so the
   same file is never imported twice, whatever its name; your originals are left untouched.
 - **Nothing is silently zero.** A value the parser can't find is left empty and reported as a
