@@ -218,3 +218,6 @@ bills/
 
 # HTTP captures from the browser: they contain session tokens and personal data
 *.har
+
+# hera data folder: database and PDF archive (personal data)
+data/
