@@ -65,5 +65,6 @@ def extract_pages(pdf_path: Path) -> list[str]:
 def all_parsers() -> list[Parser]:
     from hera_analyzer.parsing.electricity import ElectricityParser
     from hera_analyzer.parsing.gas import GasParser
+    from hera_analyzer.parsing.water import WaterParser
 
-    return [ElectricityParser(), GasParser()]
+    return [ElectricityParser(), GasParser(), WaterParser()]

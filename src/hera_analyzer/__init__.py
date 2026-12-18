@@ -1,3 +1,3 @@
 """Archive and analyse Hera utility bills (electricity, gas, water)."""
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"

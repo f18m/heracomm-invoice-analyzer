@@ -93,6 +93,60 @@ Consumo fatturato (Standard metri cubi)
 """]
 
 
+WATER_CONTRACT = "1234567890"
+
+
+def water_bill(first=False, contract=WATER_CONTRACT, with_waste=True):
+    """A water bill as Hera prints it from 2025 (made-up figures). first=True: the first
+    bill of a contract, with nothing to net out; otherwise it deducts the previous estimate.
+    with_waste: followed by a waste (TARI) bill with its own contract and total."""
+    deduct_eur = "" if first else "Acconti precedenti riportati in detrazione\n-6,59 €\n"
+    deduct_mc = "" if first else "Consumi detratti già fatturati in acconto\n-3,000 mc\n"
+    total, vat_base, vat = ("44,11", "40,10", "4,01") if first else ("46,99", "42,72", "4,27")
+    fixed, aqueduct, sewer, treatment, equalisation, leaks = (
+        ("2,62", "14,15", "5,89", "14,15", "2,01", "1,28") if first else ("3,58", "17,28", "7,20", "17,28", "2,49", "1,48"))
+    measured = ("Consumo rilevato dal 01.07.2025 al 10.08.2025 (41 giorni)\n15,000 mc\n" if first else
+                "Consumo rilevato dal 11.08.2025 al 29.09.2025 (50 giorni)\n16,000 mc\n")
+    estimated = ("Consumo stimato dal 11.08.2025 al 21.08.2025 (11 giorni)\n3,000 mc\n" if first else
+                 "Consumo stimato dal 30.09.2025 al 20.10.2025 (21 giorni)\n6,000 mc\n")
+    billed = "18,000" if first else "19,000"
+    pages = [
+        "Gentile cliente,\nla bolletta del servizio idrico integrato: acqua fognature e depurazione\n",
+        f"""Data emissione {"27.08.2025" if first else "24.10.2025"}
+Codice contratto: {contract}
+Tariffa: Uso domestico residente
+Riepilogo quota fissa
+{fixed} €
+Riepilogo quota acquedotto
+{aqueduct} €
+Riepilogo quota fognatura
+{sewer} €
+Riepilogo quota depurazione
+{treatment} €
+Riepilogo oneri perequazione
+{equalisation} €
+{deduct_eur}Riepilogo quota adesione fondo fughe
+{leaks} €
+IVA 10%  su imponibile {vat_base} €
+{vat} €
+Totale contratto
+{total} €
+Sintesi consumi fatturati
+{measured}{deduct_mc}{estimated}Consumo fatturato (metri cubi)
+{billed} mc
+""",
+    ]
+    if with_waste:
+        pages.append("""Tariffa rifiuti (TARI)
+Codice contratto: 9876543210
+IVA 10%  su imponibile 50,00 €
+5,00 €
+Totale contratto
+55,00 €
+""")
+    return pages
+
+
 def gas_bill(start="01.01.2025", end="28.02.2025", smc="80", materia="60,00", totale="99,00", pdr=PDR,
              combined=False):
     transport = ("Spesa per il trasporto, la gestione del contatore ed oneri di sistema\n15,00 €" if combined else
