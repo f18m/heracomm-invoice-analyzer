@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heracomm-invoice-analyzer"
-version = "0.7.0"
+version = "0.8.0"
 description = "Archive and analyse Hera utility bills (electricity, gas, water)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,6 +15,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "heracomm-invoice-analyzer[server]",
+    "httpx2>=2.18.1",
     "mypy>=2.5.0",
     "pytest>=8",
     "ruff>=0.17.8",
@@ -23,11 +25,17 @@ dev = [
 [project.scripts]
 hera = "hera_analyzer.cli:main"
 
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.168.3",
+    "uvicorn>=0.58.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-hera_analyzer = ["migrations/*.sql", "templates/*.j2"]
+hera_analyzer = ["migrations/*.sql", "templates/*.j2", "server/templates/*.j2", "server/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

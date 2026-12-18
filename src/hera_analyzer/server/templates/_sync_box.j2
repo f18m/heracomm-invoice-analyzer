@@ -1,0 +1,17 @@
+<section id="sync-box" class="box"
+  {% if running %}hx-get="/sync/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <h2>Sync</h2>
+  {% if message %}<p class="note">{{ message }}</p>{% endif %}
+  {% if running %}
+    <p><span class="badge running">running</span> importing the inbox and syncing the portal…</p>
+  {% elif last %}
+    <p>Last run <span class="badge {{ last.status }}">{{ last.status }}</span>
+      started {{ last.started_at | replace("T", " ") }} UTC ({{ last.trigger }}{% if last.duration_s is not none %}, {{ last.duration_s }} s{% endif %}):
+      {{ last.inbox_imported }} from the inbox, {{ last.downloaded }} downloaded.</p>
+    {% if last.message %}<pre>{{ last.message }}</pre>{% endif %}
+  {% else %}
+    <p>No sync has run yet.</p>
+  {% endif %}
+  <p>{% if next_run %}Next scheduled run: {{ next_run.strftime("%Y-%m-%d %H:%M") }}.{% else %}No daily schedule (set HERA_SYNC_AT).{% endif %}</p>
+  <button hx-post="/sync" hx-target="#sync-box" hx-swap="outerHTML" {% if running %}disabled{% endif %}>Sync now</button>
+</section>

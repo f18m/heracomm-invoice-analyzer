@@ -1,0 +1,7 @@
+# only pyproject.toml, uv.lock, README.md and src/ go into the image; never bills or data
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+src/**/__pycache__

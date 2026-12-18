@@ -121,6 +121,59 @@ It talks to the JSON API behind the portal (`myhera.gruppohera.it/api`, the one 
 uses), with the same calls the portal's web page makes, and only reads. Hera does not document
 it: if Hera changes it, the command says which step broke.
 
+## Server mode and Docker (NAS)
+
+`hera serve` runs a small web UI and the sync, for a NAS or home server. Every day at
+`--sync-at`, and whenever you press **Sync now**, it:
+
+1. imports the new PDFs in the inbox folder (`--inbox`), if you set one;
+2. runs `hera portal sync` for every account (skipped when no account is set up);
+3. rebuilds the daily usage, runs the checks and rewrites the reports.
+
+The UI has these pages:
+- **Overview:** supplies, check counts, report links, and the last sync run with the button.
+- **Periods**, **Checks** and **Sync runs.**
+
+It reads the database and never edits bills.
+
+| Setting | Option | Environment |
+|---|---|---|
+| listen address and port | `--host`, `--port` | `HERA_HOST` (default `127.0.0.1`), `HERA_PORT` (default `8080`) |
+| daily sync, local time | `--sync-at 06:30` | `HERA_SYNC_AT`; unset: no daily sync |
+| inbox folder | `--inbox DIR` | `HERA_INBOX` |
+| UI password | | `HERA_UI_PASSWORD_FILE` (e.g. a Docker secret), else `HERA_UI_PASSWORD` |
+
+The UI asks for the password with HTTP basic auth (any user name). Without a password,
+`hera serve` only listens on `127.0.0.1`. Serve it over your LAN or a VPN only: the UI uses
+plain HTTP, so don't expose it to the internet. Outside Docker it needs the `server` extra:
+`pip install 'heracomm-invoice-analyzer[server]'` (`uv sync` installs it for development).
+
+### Docker Compose
+
+`compose.yaml` runs two services:
+- `hera serve`, from the image `ghcr.io/f18m/heracomm-invoice-analyzer`, built for amd64 and
+  arm64 by `.github/workflows/docker.yml`;
+- Grafana, with the database already set up as a datasource. There are no dashboards yet.
+
+On the NAS:
+
+```
+git clone https://github.com/f18m/heracomm-invoice-analyzer.git && cd heracomm-invoice-analyzer
+mkdir -p data inbox secrets grafana          # owned by uid 1000, or change `user:` in compose.yaml
+printf '%s' 'a-long-ui-password' > secrets/ui_password
+printf '%s' 'your-hera-password' > secrets/hera_password
+# set HERA_EMAIL in compose.yaml, or write data/portal.toml for several accounts
+docker compose up -d                         # UI on :8080, Grafana on :3000
+```
+
+- The `secrets/`, `inbox/` and `grafana/` folders are git-ignored, like `data/`.
+- `TZ` in `compose.yaml` sets the time zone of the daily sync.
+- To build the image on the NAS instead of pulling it, run `docker compose build`.
+- Grafana reads `hera.db` through the
+  [SQLite datasource](https://github.com/fr-ser/grafana-sqlite-datasource), which only runs
+  read queries. It shares the data folder read-write, because SQLite in WAL mode writes a
+  `hera.db-shm` file next to the database even to read it.
+
 ## Data folder
 
 Chosen with `--data-dir`, else `$HERA_DATA_DIR`, else `./data` (git-ignored):
@@ -130,7 +183,7 @@ data/
   hera.db          SQLite database
   pdfs/ab/ab…….pdf archived bills, named by SHA-256
   portal.toml      Hera accounts for `hera portal` (optional, written by you)
-  report/          output of `hera report`, one folder per supply
+  report/          output of `hera report` (and of each `hera serve` sync), one folder per supply
 ```
 
 ### Reading the database (e.g. from Grafana)
@@ -150,6 +203,7 @@ read-only and use these views; they are the stable interface:
 | `v_portal_bills` | bill bundle listed by the portal | `account`, `issue_date`, `due_date`, `amount_eur`, `supply_codes`, `services`, `reversion_state`, `status` (`matched`/`downloaded`/`out_of_scope`/`unavailable`/`failed`), `original_name` |
 | `v_cancelled_periods` | period of a bill Hera cancelled (not counted anywhere) | `period_id`, `reversion_state` |
 | `check_results` (table) | finding of `hera check` | `check_name`, `severity`, `message` |
+| `v_sync_runs` | sync run of `hera serve`, newest first | `trigger` (`schedule`/`manual`), `started_at`, `finished_at`, `status` (`running`/`ok`/`failed`), `inbox_imported`, `downloaded`, `message`, `duration_s` |
 
 Bills until 2022 print transport and system charges as one line: it is in
 `trasporto_e_oneri_eur`, and the two separate columns are empty. Each period is spread evenly

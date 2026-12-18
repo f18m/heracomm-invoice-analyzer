@@ -1,0 +1,53 @@
+{% extends "base.j2" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<div hx-get="/sync/status" hx-trigger="load" hx-swap="outerHTML"><section class="box"><h2>Sync</h2><p>…</p></section></div>
+
+<section class="box">
+  <h2>Checks</h2>
+  <p>
+    <span class="badge error">{{ counts.error }} error(s)</span>
+    <span class="badge warning">{{ counts.warning }} warning(s)</span>
+    <span class="badge info">{{ counts.info }} info</span>
+    · <a href="/checks">details</a>
+  </p>
+</section>
+
+<section class="box">
+  <h2>Supplies</h2>
+  {% if supplies %}
+  <table>
+    <thead><tr><th>Utility</th><th>Supply</th><th>From</th><th>To</th><th class="num">Periods</th><th></th></tr></thead>
+    <tbody>
+    {% for s in supplies %}
+      <tr>
+        <td>{{ s.utility }}</td>
+        <td>{{ s.name }}</td>
+        <td>{{ s.first_day or "-" }}</td>
+        <td>{{ s.last_day or "-" }}</td>
+        <td class="num">{{ s.periods }}</td>
+        <td><a href="/periods?supply={{ s.name | urlencode }}">periods</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No bills yet. Put PDFs in the inbox folder, or set up the portal accounts, then press "Sync now".</p>
+  {% endif %}
+</section>
+
+<section class="box">
+  <h2>Reports</h2>
+  {% if reports %}
+  <ul>
+    {% for r in reports %}
+    <li>{{ r.label }}:
+      {% for page in r.pages %}<a href="/reports/{{ r.folder }}/{{ page }}">{{ "weekly" if "settimanali" in page else "yearly" }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>No reports yet: they are written at each sync run.</p>
+  {% endif %}
+</section>
+{% endblock %}

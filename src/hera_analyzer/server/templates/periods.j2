@@ -1,0 +1,35 @@
+{% extends "base.j2" %}
+{% block title %}Periods{% endblock %}
+{% block content %}
+<form method="get" action="/periods" class="filters">
+  <label>Utility
+    <select name="utility">
+      <option value="">all</option>
+      {% for u in ["electricity", "gas", "water"] %}<option value="{{ u }}" {% if u == utility %}selected{% endif %}>{{ u }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Supply <input name="supply" value="{{ supply }}" placeholder="code or label"></label>
+  <button type="submit">Filter</button>
+</form>
+{% if rows %}
+<table>
+  <thead><tr><th>Utility</th><th>Supply</th><th>From</th><th>To</th><th class="num">Days</th><th class="num">Quantity</th><th class="num">Total EUR</th><th>Document</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr {% if r.cancelled %}class="cancelled" title="cancelled by Hera, not counted"{% endif %}>
+      <td>{{ r.utility }}</td>
+      <td>{{ r.supply_name }}</td>
+      <td>{{ r.period_start }}</td>
+      <td>{{ r.period_end }}</td>
+      <td class="num">{{ r.days }}</td>
+      <td class="num">{% if r.kind == "adjustment" %}adjustment{% elif r.quantity is not none %}{{ "%g" | format(r.quantity) }} {{ r.unit }}{% else %}-{% endif %}</td>
+      <td class="num">{% if r.total_eur is not none %}{{ "%.2f" | format(r.total_eur) }}{% else %}-{% endif %}</td>
+      <td>{{ r.original_name }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No billed periods match.</p>
+{% endif %}
+{% endblock %}

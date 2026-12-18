@@ -1,0 +1,17 @@
+{% extends "base.j2" %}
+{% block title %}Checks{% endblock %}
+{% block content %}
+<p>Findings of the last check run (after each sync). Run <code>hera check</code> for the same list on the command line.</p>
+{% if findings %}
+<table>
+  <thead><tr><th>Severity</th><th>Check</th><th>Finding</th></tr></thead>
+  <tbody>
+  {% for f in findings %}
+    <tr><td><span class="badge {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.check_name }}</td><td>{{ f.message }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No findings.</p>
+{% endif %}
+{% endblock %}

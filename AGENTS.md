@@ -26,6 +26,10 @@ src/hera_analyzer/
   export.py       CsvExporter, PdfExporter
   portal.py       PortalClient: Hera portal API client
   sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive
+  jobs.py         SyncJob (inbox import + portal sync + checks + reports), SyncRunStore
+  server/         `hera serve` (needs the `server` extra): HeraServer (FastAPI app, templates/*.j2,
+                  static/ with the vendored htmx), DailyScheduler, Dashboard (the pages' reads)
+Dockerfile, compose.yaml, docker/   the image and the NAS setup (hera serve + Grafana)
 tests/            pytest; conftest.py builds made-up bills as PDFs
 ```
 
@@ -140,6 +144,7 @@ Validation and read-only commands that do not modify user data or system configu
 - `python -m py_compile <file.py>`, `python -m compileall .`, `python -m pip check`
 - `python -c "import <module>; print(<module>.__version__)"`, `<command> --help`
 - `uv run --locked hera ...` against a throw-away `--data-dir` (e.g. under a temporary folder)
+- `docker build .` and `docker compose config` (building locally; never pushing an image)
 
 ### Ask first
 
