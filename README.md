@@ -12,7 +12,9 @@ can share one database. The waste (TARI) bill printed after a water bill is not 
 
 ## Agent policy
 
-Automated agent permissions and validation-command authorization are documented in [AGENTS.md](AGENTS.md).
+How to write code for this repository (object-oriented Python, Google-style docstrings, types,
+tests) and what automated agents may run without asking are in [AGENTS.md](AGENTS.md).
+`make lint` runs ruff and mypy; `make test` runs the tests.
 
 ## Install
 

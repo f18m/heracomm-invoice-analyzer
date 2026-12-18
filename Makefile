@@ -5,7 +5,7 @@ HERA     := $(UV) run --locked hera --data-dir $(DATA_DIR)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help venv install run import check report test clean-venv
+.PHONY: help venv install run import check report test lint clean-venv
 
 help:
 	@echo "Targets (need uv: https://docs.astral.sh/uv/):"
@@ -15,8 +15,9 @@ help:
 	@echo "  check       run the consistency checks"
 	@echo "  report      write the HTML report into DATA_DIR/report"
 	@echo "  test        run the test suite"
+	@echo "  lint        ruff (lint and format check) and mypy"
 	@echo "  clean-venv  remove the virtualenv"
-	@echo "Example: make run FOLDER=bills/maurizio DATA_DIR=data/maurizio"
+	@echo "Example: make run FOLDER=bills/casa DATA_DIR=data/casa"
 
 venv install:
 	$(UV) sync --locked
@@ -34,6 +35,11 @@ report: venv
 
 test: venv
 	$(UV) run --locked pytest
+
+lint: venv
+	$(UV) run --locked ruff check
+	$(UV) run --locked ruff format --check
+	$(UV) run --locked mypy
 
 clean-venv:
 	rm -rf .venv
