@@ -73,23 +73,35 @@ def import_paths(conn: sqlite3.Connection, data: DataDir, paths: list[Path], sou
     report = ImportReport()
     with tempfile.TemporaryDirectory() as scratch:
         for pdf in find_pdfs(paths, Path(scratch)):
-            digest = sha256_of(pdf)
-            if conn.execute("SELECT 1 FROM documents WHERE sha256 = ?", (digest,)).fetchone():
+            _, runs = import_file(conn, data, pdf, source)
+            if runs is None:
                 report.duplicates.append(pdf.name)
-                continue
-            archived = data.archive_path_for(digest)
-            archived.parent.mkdir(parents=True, exist_ok=True)
-            if not archived.exists():
-                shutil.copy2(pdf, archived)
-            with conn:
-                cur = conn.execute(
-                    "INSERT INTO documents (sha256, archive_path, original_name, size_bytes, source, imported_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (digest, str(archived.relative_to(data.root)), pdf.name, archived.stat().st_size, source, _now()),
-                )
-            report.imported.append(pdf.name)
-            report.runs.extend(parse_document(conn, data, cur.lastrowid))
+            else:
+                report.imported.append(pdf.name)
+                report.runs.extend(runs)
     return report
+
+
+def import_file(conn: sqlite3.Connection, data: DataDir, pdf: Path, source: str = "folder",
+                name: str | None = None) -> tuple[int, list[RunOutcome] | None]:
+    """Archive, record and parse one PDF (recorded under `name`, default its file name).
+    Returns its document id and the parser runs, or None for the runs when the same
+    content was already imported (the id is then the existing document's)."""
+    digest = sha256_of(pdf)
+    row = conn.execute("SELECT id FROM documents WHERE sha256 = ?", (digest,)).fetchone()
+    if row:
+        return row["id"], None
+    archived = data.archive_path_for(digest)
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    if not archived.exists():
+        shutil.copy2(pdf, archived)
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO documents (sha256, archive_path, original_name, size_bytes, source, imported_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (digest, str(archived.relative_to(data.root)), name or pdf.name, archived.stat().st_size, source, _now()),
+        )
+    return cur.lastrowid, parse_document(conn, data, cur.lastrowid)
 
 
 def parse_document(conn: sqlite3.Connection, data: DataDir, document_id: int,

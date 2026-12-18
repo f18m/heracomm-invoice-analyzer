@@ -19,7 +19,7 @@ PROFILES = {"list": [
 ]}
 BILLS = {
     "P-1": {"report": {"status": "PAID"}, "list": [
-        {"billIdRefs": "B-10,B-11", "emissionDate": 1767225600000, "amount": 120.5,  # 2026-01-01 UTC
+        {"billIdRefs": "B-10,B-11", "emissionDate": 1767222000000, "amount": 120.5,  # 2026-01-01 00:00 in Italy
          "supplyAddress": "Via Finta 1", "companyServices": [{"type": "ELECTRICITY", "amount": 70.5},
                                                               {"type": "GAS", "amount": 50}]},
         {"billIdRefs": "B-12", "emissionDate": "2026-03-02T00:00:00.000Z", "amount": 99,
@@ -145,7 +145,7 @@ def test_bill_list_query_matches_the_web_app():
     logged_in(fake).bills("P-1", since=date(2020, 1, 1))
     url = fake.calls[-1][1]
     assert "groupBy=PLICO" in url and "report=true" in url
-    assert "emissionDateFrom=1577836800000" in url and "emissionDateTo=" in url
+    assert "emissionDateFrom=1577833200000" in url and "emissionDateTo=" in url
 
 
 def test_bill_pdf_is_downloaded_with_the_portal_file_name():

@@ -17,7 +17,7 @@ def rebuild_daily_usage(conn: sqlite3.Connection) -> int:
     Each period's quantity and costs are divided evenly over its days. Overlapping
     periods of a supply are all kept and add up: a bill's amounts are net of what the
     previous bill estimated for the same days, so only their sum is right. Adjustments
-    (no quantity) and duplicates of a bill already imported are left out.
+    (no quantity), duplicates of a bill already imported and cancelled bills are left out.
     """
     materia_names = sorted(set(MATERIA_LINE.values()))
     periods = conn.execute(
@@ -29,6 +29,7 @@ def rebuild_daily_usage(conn: sqlite3.Connection) -> int:
         FROM v_periods p
         WHERE p.kind = 'usage' AND p.quantity IS NOT NULL
           AND p.period_id NOT IN (SELECT period_id FROM v_duplicate_periods)
+          AND p.period_id NOT IN (SELECT period_id FROM v_cancelled_periods)
         ORDER BY p.period_id
         """,
         materia_names,
