@@ -101,6 +101,20 @@ def test_adjustments_count_in_yearly_cost_only(conn, data, tmp_path):
     assert sum(w["cost_eur"] for w in weekly(conn)) == pytest.approx(730)
 
 
+def test_adjustment_from_two_files_counts_once(conn, data, tmp_path):
+    """A bill with adjustment lines imported twice (e.g. a file and the portal's copy): its
+    euros count once in the yearly cost, like its usage."""
+    adjustment = ("Bolletta energia elettrica\nPeriodo: dal 01.01.2024 al 31.03.2025\n"
+                  f"POD (Punto di prelievo): {POD}\nAltre partite\nTotale bolletta/contratto 16,25 €\n")
+    import_bills(conn, data, tmp_path / "in", [flat_bill(s, e) for s, e in YEAR_2025] + [adjustment])
+    make_pdf(tmp_path / "again" / "copy.pdf", ["Copia conforme\n", adjustment])  # other bytes, same bill
+    import_paths(conn, data, [tmp_path / "again"])
+    rebuild_daily_usage(conn)
+    assert conn.execute("SELECT COUNT(*) FROM v_duplicate_periods").fetchone()[0] == 1
+    year = conn.execute("SELECT * FROM v_yearly_usage").fetchone()
+    assert (year["adjustments_eur"], year["total_cost_eur"]) == (pytest.approx(16.25), pytest.approx(746.25))
+
+
 def test_gap_leaves_weeks_out(conn, data, tmp_path):
     import_bills(conn, data, tmp_path / "in", [flat_bill(date(2025, 1, 1), date(2025, 1, 31)),
                                                flat_bill(date(2025, 3, 1), date(2025, 3, 31))])
