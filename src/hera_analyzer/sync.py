@@ -31,9 +31,10 @@ from hera_analyzer.importer import RunOutcome, import_file
 from hera_analyzer.portal import SERVICE_UTILITY, Account, Bill, PortalClient, PortalError
 
 # A portal bill and an imported document are the same bill if they share a supply code and
-# their issue dates are this close (the PDF's "Data emissione" and the portal's emission
-# date can differ by a day or two; consecutive bills of a supply are weeks apart).
-MATCH_DAYS = 3
+# their issue dates are this close. The PDF's "Data emissione" and the portal's emission
+# date are mostly equal but were seen up to 5 days apart; consecutive bills of a supply are
+# at least ~4 weeks apart, and the closest one wins.
+MATCH_DAYS = 7
 # Pause between two PDF downloads, to be gentle with the portal.
 PAUSE_S = 1.0
 
@@ -43,7 +44,7 @@ class Download:
     issued: date | None
     services: tuple[str, ...]
     periods: int | None = None   # None: failed or not attempted
-    message: str | None = None
+    message: str | None = None   # dry run: why no imported bill matched
 
 
 @dataclass
@@ -57,6 +58,8 @@ class SyncReport:
     cancelled: Counter = field(default_factory=Counter)    # reversion state -> bundles in scope
     downloads: list[Download] = field(default_factory=list)
     planned: list[Download] = field(default_factory=list)   # dry run: what would be downloaded
+    imported_documents: int = 0   # documents with at least one period
+    matchable_documents: int = 0  # ...of which with a POD/PDR and an issue date
     runs: list[RunOutcome] = field(default_factory=list)
 
 
@@ -78,6 +81,29 @@ def _imported(conn: sqlite3.Connection) -> list[tuple[int, str, date]]:
         " WHERE supply_code IS NOT NULL AND issue_date IS NOT NULL"
     ).fetchall()
     return [(r["document_id"], normalize_code(r["supply_code"]), date.fromisoformat(r["issue_date"])) for r in rows]
+
+
+def code_shape(code: str) -> str:
+    """A code's format without its value: letters as A, digits as 9, the rest kept."""
+    return re.sub(r"\d", "9", re.sub(r"[A-Za-z]", "A", code))
+
+
+def no_match_reason(bill: Bill, imported: list[tuple[int, str, date]]) -> str:
+    """Why find_match found nothing, in words without codes (for the dry run)."""
+    if bill.issued is None:
+        return "the portal gives no issue date"
+    codes = {normalize_code(c) for c in bill.supply_codes}
+    if not codes:
+        return "the portal lists no POD/PDR for it"
+    same_supply = [abs((issued - bill.issued).days) for _, code, issued in imported if code in codes]
+    if not same_supply:
+        local = sorted({code_shape(code) for _, code, _ in imported})
+        return (f"no imported bill has its POD/PDR; portal code looks like {'/'.join(sorted(map(code_shape, codes)))}, "
+                f"imported ones like {'/'.join(local) or 'nothing'}")
+    nearest = min(same_supply)
+    if nearest <= MATCH_DAYS:
+        return "the imported bill with its POD/PDR and date is already linked to another portal bill"
+    return f"nearest imported bill with its POD/PDR is {nearest} days away"
 
 
 def find_match(bill: Bill, imported: list[tuple[int, str, date]], taken: set[int]) -> int | None:
@@ -156,6 +182,8 @@ def sync_account(conn: sqlite3.Connection, data: DataDir, client: PortalClient, 
     profiles = client.profiles()
     report.profiles = len(profiles)
     imported = _imported(conn)
+    report.imported_documents = conn.execute("SELECT COUNT(DISTINCT document_id) FROM v_periods").fetchone()[0]
+    report.matchable_documents = len({document_id for document_id, _, _ in imported})
     taken = {r[0] for r in conn.execute("SELECT DISTINCT document_id FROM portal_bills WHERE document_id IS NOT NULL")}
     downloaded_before = False
 
@@ -185,7 +213,8 @@ def sync_account(conn: sqlite3.Connection, data: DataDir, client: PortalClient, 
                 action, status, message, document_id = "unavailable", "unavailable", None, None
             elif dry_run:
                 action, status, message, document_id = "download", None, None, None
-                report.planned.append(Download(bill.issued, bill.services))
+                report.planned.append(Download(bill.issued, bill.services,
+                                               message=no_match_reason(bill, imported)))
             else:
                 if downloaded_before and pause:
                     sleep(pause)

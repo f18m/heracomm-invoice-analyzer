@@ -309,7 +309,14 @@ def cmd_portal_sync(args, data: DataDir) -> int:
             if report.actions[action]:
                 print(f"  {report.actions[action]:>4}  {label}")
         for planned in sorted(report.planned, key=lambda d: d.issued or date.min):
-            print(f"        would download {planned.issued or 'undated'} {_services(planned.services)}")
+            print(f"        would download {planned.issued or 'undated'} {_services(planned.services)}"
+                  f" ({planned.message})")
+        if args.dry_run:
+            print(f"  imported bills usable for matching: {report.matchable_documents} of "
+                  f"{report.imported_documents}")
+            if report.matchable_documents < report.imported_documents:
+                print("  (the others have no POD/PDR or issue date: run `hera reparse` if `hera check` "
+                      "says documents were read by an older parser)")
         if report.cancelled:
             states = ", ".join(f"{n} {state}" for state, n in sorted(report.cancelled.items()))
             print(f"  cancelled by Hera: {states} (not counted)")
