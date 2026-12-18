@@ -13,10 +13,10 @@ from datetime import date, timedelta
 from hera_analyzer.parsing import all_parsers
 
 # Plausible all-in price range per unit; outside it a value was probably misread.
-PRICE_RANGE_EUR = {"kWh": (0.05, 1.50), "Smc": (0.20, 4.00)}
+PRICE_RANGE_EUR = {"kWh": (0.05, 1.50), "Smc": (0.20, 4.00), "mc": (0.80, 8.00)}
 # Below this consumption fixed charges dominate the price per unit, so it is not checked
 # (e.g. 3 Smc of gas in a summer month cost 20 EUR).
-PRICE_MIN_QUANTITY = {"kWh": 50, "Smc": 20}
+PRICE_MIN_QUANTITY = {"kWh": 50, "Smc": 20, "mc": 10}
 # Tolerance when comparing amounts read from the bill (rounding on the bill itself).
 KWH_TOLERANCE = 1.0
 

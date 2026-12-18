@@ -202,13 +202,17 @@ class Bill:
                 if line.reverser_bill_id and line.type in SERVICE_UTILITY}
 
 
-def contract_codes(contracts: list[dict]) -> dict[str, str]:
-    """contract id -> its POD/PDR, from PortalClient.contracts."""
+def contract_codes(contracts: list[dict]) -> dict[str, tuple[str, ...]]:
+    """contract id -> the codes its bills can be matched on, from PortalClient.contracts:
+    its POD/PDR, and the contract id itself, which water bills print as "Codice contratto"
+    (water has no POD/PDR; the portal's water "pod" is a code no bill prints)."""
     codes = {}
     for c in contracts:
+        if c.get("id") in (None, ""):
+            continue
+        contract_id = str(c["id"]).strip()
         code = c.get("pod") or (c.get("activationTracking") or {}).get("podPdr")
-        if c.get("id") not in (None, "") and code:
-            codes[str(c["id"])] = str(code).strip()
+        codes[contract_id] = tuple(dict.fromkeys(x for x in (str(code).strip() if code else None, contract_id) if x))
     return codes
 
 

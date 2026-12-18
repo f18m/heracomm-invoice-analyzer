@@ -25,7 +25,8 @@ def test_import_archives_by_hash_and_records_periods(conn, data, tmp_path):
     assert (period["quantity"], period["f1_kwh"], period["total_eur"]) == (350, 120, 143.85)
     assert (period["supply_code"], period["supply_name"], period["kind"]) == (POD, POD, "usage")
     assert period["issue_date"] == "2025-03-10"
-    assert runs(conn) == {("Bolletta Gennaio.pdf", "electricity"): "ok", ("Bolletta Gennaio.pdf", "gas"): "not_applicable"}
+    assert runs(conn) == {("Bolletta Gennaio.pdf", "electricity"): "ok", ("Bolletta Gennaio.pdf", "gas"): "not_applicable",
+                          ("Bolletta Gennaio.pdf", "water"): "not_applicable"}
 
 
 def test_same_content_is_imported_once(conn, data, tmp_path):
@@ -62,8 +63,9 @@ def test_statuses_for_partial_unrelated_and_broken_files(conn, data, tmp_path):
 
     assert runs(conn) == {
         ("partial.pdf", "electricity"): "partial", ("partial.pdf", "gas"): "not_applicable",
-        ("gas.pdf", "electricity"): "not_applicable", ("gas.pdf", "gas"): "ok",
-        ("broken.pdf", "electricity"): "failed", ("broken.pdf", "gas"): "failed",
+        ("partial.pdf", "water"): "not_applicable",
+        ("gas.pdf", "electricity"): "not_applicable", ("gas.pdf", "gas"): "ok", ("gas.pdf", "water"): "not_applicable",
+        ("broken.pdf", "electricity"): "failed", ("broken.pdf", "gas"): "failed", ("broken.pdf", "water"): "failed",
     }
     by_name = {(o.document, o.parser): o for o in report.runs}
     assert "oneri_di_sistema_eur" in by_name["partial.pdf", "electricity"].message
@@ -78,7 +80,7 @@ def test_reparse_adds_a_run_and_the_latest_one_counts(conn, data, tmp_path, monk
     monkeypatch.setattr(ElectricityParser, "version", ElectricityParser.version + 1)
     outcomes = reparse(conn, data)
     assert [(o.parser, o.status) for o in outcomes] == [("electricity", "ok")]
-    assert conn.execute("SELECT COUNT(*) FROM extraction_runs").fetchone()[0] == 3  # electricity twice, gas once
+    assert conn.execute("SELECT COUNT(*) FROM extraction_runs").fetchone()[0] == 4  # electricity twice, gas and water once
     # periods of the superseded run stay in the table but not in the views
     assert conn.execute("SELECT COUNT(*) FROM billing_periods").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM v_periods").fetchone()[0] == 1

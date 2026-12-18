@@ -196,7 +196,7 @@ def sync_account(conn: sqlite3.Connection, data: DataDir, client: PortalClient, 
         for bill in bills:
             if not bill.supply_codes:
                 bill = replace(bill, supply_codes=tuple(sorted(
-                    {codes_by_contract[c] for c in bill.contract_ids if c in codes_by_contract})))
+                    {code for c in bill.contract_ids for code in codes_by_contract.get(c, ())})))
             report.listed += 1
             if bill.issued:
                 report.first_issued = min(filter(None, [report.first_issued, bill.issued]))

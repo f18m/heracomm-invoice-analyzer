@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from conftest import GAS_PAGE, PDR, POD, legacy_bill, make_pdf
+from conftest import GAS_PAGE, PDR, POD, WATER_CONTRACT, legacy_bill, make_pdf, water_bill
 
 from hera_analyzer import portal, sync
 from hera_analyzer.analysis import rebuild_daily_usage
@@ -416,3 +416,17 @@ def test_bad_portal_toml_is_explained(tmp_path, text, message):
 def test_without_portal_toml_the_environment_is_one_account(tmp_path):
     accounts = portal.load_accounts(tmp_path / "portal.toml", {"HERA_EMAIL": EMAIL, "HERA_PASSWORD": PASSWORD})
     assert [(a.name, a.credentials.email) for a in accounts] == [("default", EMAIL)]
+
+
+def test_water_bills_match_on_the_contract_code(hera_portal, conn, data, tmp_path, monkeypatch):
+    """Water has no POD/PDR: its bills print the contract code, which is the portal's
+    contract id (the portal's own water code is printed on no bill)."""
+    make_pdf(tmp_path / "w" / "acqua.pdf", water_bill(first=True))
+    import_paths(conn, data, [tmp_path / "w"])
+    monkeypatch.setitem(CONTRACTS, WATER_CONTRACT, "123456789012345")
+    water = bundle("700", date(2025, 8, 27), ["WATER"], codes=())
+    water["contractServiceTypeList"] = [{"contractId": WATER_CONTRACT, "type": "WATER"}]
+    hera_portal.bills[EMAIL]["P-1"] = [water]
+    report = sync.sync_account(conn, data, portal.PortalClient(),
+                               portal.Account("default", portal.Credentials(EMAIL, PASSWORD)), dry_run=True)
+    assert report.actions == {"matched": 1}

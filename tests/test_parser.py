@@ -1,10 +1,11 @@
 from datetime import date
 
 import pytest
-from conftest import GAS_PAGE, PDR, POD, bill_2026, gas_bill, gas_bill_2026, legacy_bill
+from conftest import GAS_PAGE, PDR, POD, WATER_CONTRACT, bill_2026, gas_bill, gas_bill_2026, legacy_bill, water_bill
 
 from hera_analyzer.parsing.electricity import ElectricityParser, italian_number
 from hera_analyzer.parsing.gas import GasParser
+from hera_analyzer.parsing.water import WaterParser
 
 
 def parse(*pages):
@@ -184,3 +185,53 @@ def test_gas_parser_ignores_electricity_only_documents():
 @pytest.mark.parametrize("text, expected", [("1.234,56", 1234.56), ("-12,5", -12.5), ("350", 350.0), ("abc", None)])
 def test_italian_number(text, expected):
     assert italian_number(text) == expected
+
+
+def parse_water(pages):
+    return WaterParser().parse_pages(pages)
+
+
+def test_water_first_bill():
+    (p,) = parse_water(water_bill(first=True)).periods
+    assert (p.utility, p.unit, p.kind, p.supply_code) == ("water", "mc", "usage", WATER_CONTRACT)
+    assert (p.period_start, p.period_end, p.issue_date) == (date(2025, 7, 1), date(2025, 8, 21), date(2025, 8, 27))
+    assert (p.quantity, p.total_eur) == (18, pytest.approx(44.11))
+    assert (p.values["rilevato_mc"].value, p.values["stimato_mc"].value) == (15, 3)
+    assert p.values["quota_acquedotto_eur"].value == pytest.approx(14.15)
+    assert "acconti_detratti_eur" not in p.values and "detratti_mc" not in p.values
+    assert p.missing == []
+
+
+def test_water_bill_nets_out_the_previous_estimate():
+    """From the second bill on, the previous bill's estimate is deducted: the quantity and
+    total are net, and the period starts where that estimate started."""
+    (p,) = parse_water(water_bill()).periods
+    assert (p.period_start, p.period_end) == (date(2025, 8, 11), date(2025, 10, 20))
+    assert p.quantity == 19
+    assert p.values["detratti_mc"].value == -3
+    assert p.values["acconti_detratti_eur"].value == pytest.approx(-6.59)
+    eur = sum(v.value for v in p.values.values() if v.unit == "EUR")
+    assert eur == pytest.approx(p.total_eur)  # the waste bill that follows is not counted
+    mc = sum(v.value for v in p.values.values() if v.unit == "mc")
+    assert mc == pytest.approx(p.quantity)
+
+
+def test_water_missing_summary_line_is_reported():
+    pages = water_bill()
+    pages[1] = pages[1].replace("Riepilogo quota fognatura\n7,20 €\n", "")
+    (p,) = parse_water(pages).periods
+    assert p.missing == ["quota_fognatura_eur"]
+
+
+def test_water_without_consumption_is_a_problem_not_a_period():
+    pages = water_bill(with_waste=False)
+    pages[1] = pages[1].split("Sintesi consumi fatturati")[0]
+    result = parse_water(pages)
+    assert result.periods == [] and result.problems == ["section 1: billed water consumption not found"]
+
+
+def test_other_parsers_leave_water_bills_and_water_leaves_theirs():
+    pages = water_bill()
+    assert parse(*pages).periods == [] and parse_gas(*pages).periods == []
+    for other in ([legacy_bill(), GAS_PAGE], gas_bill_2026(), [bill_2026()]):
+        assert parse_water(other).periods == [] and parse_water(other).problems == []
