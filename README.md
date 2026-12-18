@@ -55,26 +55,55 @@ hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity
 - **A bill that isn't read correctly:** `hera dump-text <pdf>` prints the text the parser sees.
   It contains personal data: remove it before sharing.
 
-## Hera portal (preview)
+## Hera portal
 
-Downloading bills from Hera's [Servizi Online](https://servizionlineb2c.gruppohera.it/) portal
-is coming. For now one command checks that the sign-in works with your account:
+`hera portal sync` downloads your bills from Hera's
+[Servizi Online](https://servizionlineb2c.gruppohera.it/) portal and imports them:
 
 ```
-export HERA_EMAIL=you@example.com
-read -rs HERA_PASSWORD && export HERA_PASSWORD   # or HERA_PASSWORD_FILE=/run/secrets/hera
-hera portal login-check                  # sign in, read the bill list; changes nothing
-hera portal login-check --fields         # also the field names of the portal's records
-hera portal login-check --pdf /tmp/hera  # also download the newest bill's PDF
+hera portal login-check        # sign in and read the bill list; changes nothing
+hera portal sync --dry-run     # what would be downloaded; changes nothing
+hera portal sync               # download the missing bills and import them
 ```
 
-Without the variables, in a terminal, it asks. It prints counts and dates, never names,
-addresses, codes or tokens, and stores nothing; the password is sent only to Hera. Exit code 3
-means the login was refused (the message says why), 4 that a later step failed.
+- **Accounts.** One login: set `HERA_EMAIL` and `HERA_PASSWORD` (or `HERA_PASSWORD_FILE`, a
+  file holding the password, e.g. a Docker secret); in a terminal, missing values are asked for.
+  Several logins (e.g. two homes): list them in `portal.toml` in the data folder. The password
+  itself never goes in the file:
+
+  ```toml
+  [[account]]
+  name = "casa"
+  email = "you@example.com"
+  password_file = "/run/secrets/hera_casa"
+
+  [[account]]
+  name = "mare"
+  email = "someone@example.com"
+  password_env = "HERA_PASSWORD_MARE"
+  ```
+
+  `--account casa` limits either command to one of them.
+- **What is downloaded.** Bills for electricity, gas and water. Waste (TARI) and other services
+  are listed but skipped. A bill you already imported from a file is recognised (same POD/PDR,
+  issue date within 3 days) and not downloaded again; run `--dry-run` first to see what will be.
+  A failed download is tried again at the next sync. Each sync only downloads what is new, so it
+  can run daily (e.g. from cron).
+- **Cancelled bills.** Hera sometimes cancels a bill and issues another in its place; the portal
+  marks it. Its PDF is kept, but its periods are not counted: `hera list` marks them and
+  `hera check -v` lists them. If only part of a bundle is cancelled (say the gas, not the
+  electricity), only that part is left out. A bill cancelled after it was synced is caught at
+  the next sync.
+- **Privacy.** The output holds dates, counts and a masked e-mail, never names, addresses,
+  codes or tokens, and nothing about the login is stored. The password is sent only to Hera.
+  `login-check --fields` prints the structure of the portal's records (names and types, no
+  values); `login-check --pdf DIR` downloads the newest bill.
+- **Exit codes.** 3: a login was refused (the message says why); 4: the portal or a download
+  failed. Other accounts are still synced.
 
 It talks to the JSON API behind the portal (`myhera.gruppohera.it/api`, the one the MyHera app
-uses), the same calls the portal's web page makes. Hera does not document it: if Hera changes
-it, the command says which step broke.
+uses), with the same calls the portal's web page makes, and only reads. Hera does not document
+it: if Hera changes it, the command says which step broke.
 
 ## Data folder
 
@@ -84,6 +113,7 @@ Chosen with `--data-dir`, else `$HERA_DATA_DIR`, else `./data` (git-ignored):
 data/
   hera.db          SQLite database
   pdfs/ab/ab…….pdf archived bills, named by SHA-256
+  portal.toml      Hera accounts for `hera portal` (optional, written by you)
   report/          output of `hera report`, one folder per supply
 ```
 
@@ -101,6 +131,8 @@ read-only and use these views; they are the stable interface:
 | `v_daily_usage` | supply × day | `supply_name`, `utility`, `day`, `quantity`, `unit`, `cost_eur`, `materia_eur`, `periods` |
 | `v_weekly_usage` | supply × year × week | `supply_name`, `week_start`, `week_end`, `quantity`, `quantity_per_day`, `cost_eur`, `days_covered` |
 | `v_yearly_usage` | supply × year | `supply_name`, `quantity`, `cost_eur`, `adjustments_eur`, `total_cost_eur`, `days_covered`, `coverage_pct` |
+| `v_portal_bills` | bill bundle listed by the portal | `account`, `issue_date`, `due_date`, `amount_eur`, `supply_codes`, `services`, `reversion_state`, `status` (`matched`/`downloaded`/`out_of_scope`/`unavailable`/`failed`), `original_name` |
+| `v_cancelled_periods` | period of a bill Hera cancelled (not counted anywhere) | `period_id`, `reversion_state` |
 | `check_results` (table) | finding of `hera check` | `check_name`, `severity`, `message` |
 
 Bills until 2022 print transport and system charges as one line: it is in

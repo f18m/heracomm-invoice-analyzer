@@ -13,18 +13,23 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hera_analyzer import __version__
 
 API_BASE = "https://myhera.gruppohera.it/api/"
 PORTAL_ORIGIN = "https://servizionlineb2c.gruppohera.it"
 TIMEOUT_S = 30
+# Safety stop when following the bill list's pages (`hasNext`).
+MAX_PAGES = 100
 
 # The headers the portal's web app sends with every API call.
 HEADERS = {
@@ -112,38 +117,174 @@ def credentials_from_env(
     return Credentials(email, password)
 
 
+# The portal's service types and the utilities this program reads.
+SERVICE_UTILITY = {"ELECTRIC": "electricity", "ELECTRICITY": "electricity", "GAS": "gas", "WATER": "water"}
+# How the portal marks a cancelled bill: billReversionState, and the reverserBillId of each
+# cancelled part.
+REVERSED = "REVERSED"
+PARTIALLY_REVERSED = "PARTIALLY_REVERSED"
+
+
+@dataclass(frozen=True)
+class BillService:
+    """One service billed in a portal bill (an icon on the portal): ELECTRIC, GAS, WATER,
+    ENVIRONMENT (waste, TARI) or OTHER."""
+    type: str
+    bill_id_ref: str | None
+    amount: float | None
+    reverser_bill_id: str | None
+    reverser_bill_date: date | None
+
+
 @dataclass(frozen=True)
 class Bill:
-    """One entry of the portal's bill list. `raw` is the portal's own record."""
+    """One entry of the portal's bill list: a bundle (plico) that can hold the bills of
+    several services. `raw` is the portal's own record (it holds personal data)."""
     ids: str            # billIdRefs: what the PDF download takes
     issued: date | None
     amount: float | None
     services: tuple[str, ...]
     raw: dict
+    due: date | None = None
+    supply_codes: tuple[str, ...] = ()
+    document_type: str | None = None
+    document_available: bool | None = None
+    reversion_state: str | None = None
+    service_lines: tuple[BillService, ...] = ()
 
     @classmethod
     def from_api(cls, item: dict) -> "Bill":
-        services = tuple(sorted({s.get("type", "") for s in item.get("companyServices") or [] if s.get("type")}))
-        amount = item.get("amount")
+        lines = tuple(
+            BillService(
+                type=str(s.get("type") or "").upper(),
+                bill_id_ref=_text(s.get("billIdRef")),
+                amount=_number(s.get("amount")),
+                reverser_bill_id=_text(s.get("reverserBillId")),
+                reverser_bill_date=_to_date(s.get("reverserBillDate")),
+            )
+            for s in item.get("companyServices") or [] if isinstance(s, dict)
+        )
+        types = {line.type for line in lines if line.type}
+        if not types:  # fall back to the contracts the bundle belongs to
+            types = {str(c.get("type") or "").upper() for c in item.get("contractServiceTypeList") or []
+                     if isinstance(c, dict) and c.get("type")}
+        available = item.get("documentAvailable")
         return cls(
             ids=str(item.get("billIdRefs") or item.get("id") or ""),
             issued=_to_date(item.get("emissionDate")),
-            amount=float(amount) if isinstance(amount, (int, float)) else None,
-            services=services,
+            amount=_number(item.get("amount")),
+            services=tuple(sorted(types)),
             raw=item,
+            due=_to_date(item.get("expireDate")),
+            supply_codes=tuple(c.strip() for c in str(item.get("podOrPdr") or "").split(",") if c.strip()),
+            document_type=_text(item.get("documentType")),
+            document_available=available if isinstance(available, bool) else None,
+            reversion_state=_text(item.get("billReversionState")),
+            service_lines=lines,
         )
+
+    @property
+    def utilities(self) -> set[str]:
+        """The utilities this program reads that the bundle bills."""
+        return {SERVICE_UTILITY[t] for t in self.services if t in SERVICE_UTILITY}
+
+    def cancelled_utilities(self) -> set[str]:
+        """Utilities whose bill in this bundle was cancelled (reversed) by a later document."""
+        if self.reversion_state == REVERSED:
+            return set(self.utilities)
+        return {SERVICE_UTILITY[line.type] for line in self.service_lines
+                if line.reverser_bill_id and line.type in SERVICE_UTILITY}
+
+
+def _text(value) -> str | None:
+    return str(value) if value not in (None, "") else None
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _rome():
+    try:
+        return ZoneInfo("Europe/Rome")
+    except ZoneInfoNotFoundError:
+        # no time zone database: the portal's timestamps are midnight in Italy, which
+        # UTC+2 maps to the right day in both winter (UTC+1) and summer (UTC+2) time
+        return timezone(timedelta(hours=2))
 
 
 def _to_date(value) -> date | None:
-    """The portal's dates are epoch milliseconds or ISO strings."""
+    """The portal's dates are epoch milliseconds (midnight in Italy) or ISO strings."""
     if value in (None, ""):
         return None
     try:
         if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
-            return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc).date()
+            return datetime.fromtimestamp(int(value) / 1000, tz=_rome()).date()
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date()
     except (ValueError, OverflowError, OSError):
         return None
+
+
+# --- accounts ------------------------------------------------------------------------
+
+CONFIG_NAME = "portal.toml"
+
+
+@dataclass(frozen=True)
+class Account:
+    name: str
+    credentials: Credentials
+
+
+def load_accounts(config_path: Path, environ: dict[str, str] | None = None) -> list[Account]:
+    """The Hera accounts to use. From config_path (the data folder's portal.toml) if it exists:
+
+        [[account]]
+        name = "casa"                              # how this program refers to the account
+        email = "you@example.com"
+        password_file = "/run/secrets/hera_casa"   # or: password_env = "HERA_PASSWORD_CASA"
+
+    The password itself is never in the file. Without the file, one account named "default"
+    from HERA_EMAIL and HERA_PASSWORD (or HERA_PASSWORD_FILE). Raises ValueError if something
+    is missing."""
+    env = os.environ if environ is None else environ
+    if not config_path.exists():
+        return [Account("default", credentials_from_env(env))]
+    try:
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{config_path}: {exc}") from exc
+    entries = config.get("account")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{config_path}: no [[account]] entries")
+    accounts, seen = [], set()
+    for number, entry in enumerate(entries, start=1):
+        where = f"{config_path}, account {number}"
+        if "password" in entry:
+            raise ValueError(f"{where}: put the password in a file (password_file) or an environment "
+                             "variable (password_env), not in portal.toml")
+        name, email = str(entry.get("name") or "").strip(), str(entry.get("email") or "").strip()
+        if not name or not email:
+            raise ValueError(f"{where}: name and email are required")
+        if name in seen:
+            raise ValueError(f"{where}: name {name!r} used twice")
+        seen.add(name)
+        if entry.get("password_file"):
+            path = Path(str(entry["password_file"])).expanduser()
+            try:
+                password = path.read_text(encoding="utf-8").rstrip("\r\n")
+            except OSError as exc:
+                raise ValueError(f"{where}: cannot read password_file: {exc.strerror}") from exc
+        elif entry.get("password_env"):
+            password = env.get(str(entry["password_env"]), "")
+            if not password:
+                raise ValueError(f"{where}: environment variable {entry['password_env']} is not set")
+        else:
+            raise ValueError(f"{where}: set password_file or password_env")
+        if not password:
+            raise ValueError(f"{where}: the password is empty")
+        accounts.append(Account(name, Credentials(email, password)))
+    return accounts
 
 
 class PortalClient:
@@ -210,16 +351,29 @@ class PortalClient:
         return [p for p in data.get("list") or [] if isinstance(p, dict)]
 
     def bills(self, profile_id: str, since: date | None = None) -> tuple[list[Bill], dict]:
-        """The bills of one customer profile, as the portal's bill page asks for them.
-        Returns the parsed bills and the raw answer."""
+        """The bills of one customer profile, as the portal's bill page asks for them,
+        following further pages while the answer says `hasNext`. Returns the parsed bills
+        and the first page's raw answer."""
         params = {"groupBy": "PLICO", "report": "true"}
         if since:
-            start = datetime(since.year, since.month, since.day, tzinfo=timezone.utc)
+            start = datetime(since.year, since.month, since.day, tzinfo=_rome())
             params["emissionDateFrom"] = str(int(start.timestamp() * 1000))
             params["emissionDateTo"] = str(int(datetime.now(timezone.utc).timestamp() * 1000))
         path = f"mw/v1/profile/{urllib.parse.quote(str(profile_id), safe='')}/bill/list"
-        data = self._json("bill list", self._call("bill list", "GET", path, params=params))
-        return [Bill.from_api(item) for item in data.get("list") or [] if isinstance(item, dict)], data
+        bills: list[Bill] = []
+        seen: set[str] = set()
+        first: dict | None = None
+        for page in range(MAX_PAGES):
+            page_params = params if page == 0 else {**params, "pageNumber": str(page)}
+            data = self._json("bill list", self._call("bill list", "GET", path, params=page_params))
+            first = first if first is not None else data
+            new = [Bill.from_api(i) for i in data.get("list") or [] if isinstance(i, dict)]
+            new = [b for b in new if b.ids not in seen]
+            seen.update(b.ids for b in new)
+            bills.extend(new)
+            if not data.get("hasNext") or not new:
+                break
+        return bills, first or {}
 
     def bill_pdf(self, profile_id: str, bill: Bill) -> tuple[bytes, str | None]:
         """The bill's PDF and the file name the portal suggests."""

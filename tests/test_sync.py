@@ -1,0 +1,337 @@
+"""`hera portal sync` against a fake portal. All data here is made up."""
+import json
+import urllib.parse
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+from conftest import GAS_PAGE, PDR, POD, legacy_bill, make_pdf
+
+from hera_analyzer import portal, sync
+from hera_analyzer.analysis import rebuild_daily_usage
+from hera_analyzer.cli import main
+from hera_analyzer.importer import import_paths
+
+EMAIL = "someone@example.com"
+EMAIL_2 = "other@example.com"
+PASSWORD = "not-a-real-password"
+
+
+def millis(day: date) -> int:
+    """How the portal sends dates: midnight in Italy, in epoch milliseconds."""
+    return int(datetime(day.year, day.month, day.day, tzinfo=ZoneInfo("Europe/Rome")).timestamp() * 1000)
+
+
+def bundle(ids, issued: date, services, codes=(POD,), available=True, state="NOT_REVERSED", reversed_types=()):
+    return {
+        "billIdRefs": ids, "emissionDate": millis(issued), "expireDate": millis(issued) + 20 * 86_400_000,
+        "amount": 100.0, "podOrPdr": ",".join(codes), "documentAvailable": available,
+        "billReversionState": state, "documentType": "FATTURA",
+        "accountHolderFirstName": "Nome", "supplyAddress": "Via Finta 1",
+        "companyServices": [{"type": t, "amount": 50.0, "billIdRef": ids,
+                             "reverserBillId": "R-1" if t in reversed_types else None,
+                             "reverserBillDate": millis(issued) + 86_400_000 if t in reversed_types else None}
+                            for t in services],
+    }
+
+
+class FakePortal:
+    """The portal API for a few accounts: bills per account and profile, PDFs by billIdRefs."""
+
+    def __init__(self, tmp_path):
+        self.tmp_path = tmp_path
+        self.bills = {EMAIL: {"P-1": []}}
+        self.pdfs = {}
+        self.failing = set()
+        self.page_size = None
+        self.calls = []
+
+    def pdf(self, ids, pages):
+        self.pdfs[ids] = make_pdf(self.tmp_path / "portal" / f"{ids}.pdf", pages).read_bytes()
+
+    def __call__(self, method, url, headers, body):
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path.removeprefix("/api/")
+        query = dict(urllib.parse.parse_qsl(parts.query))
+        self.calls.append((method, path, query))
+        if path == "auth/v1/login":
+            email = json.loads(body)["email"]
+            if email not in self.bills or json.loads(body)["password"] != PASSWORD:
+                return reply(401, {"code": 401})
+            return reply(200, {"access_token": f"token-{email}"})
+        email = headers.get("Authorization", "").removeprefix("Bearer token-")
+        if email not in self.bills:
+            return reply(401, {"message": "Unauthorized"})
+        profiles = self.bills[email]
+        if path == "mw/v1/user":
+            return reply(200, {"id": "U-1"})
+        if path == "mw/v1/profile/list":
+            return reply(200, {"list": [{"id": p} for p in profiles]})
+        for profile_id, items in profiles.items():
+            if path == f"mw/v1/profile/{profile_id}/bill/list":
+                if self.page_size is None:
+                    return reply(200, {"list": items, "hasNext": False})
+                page = int(query.get("pageNumber", 0))
+                chunk = items[page * self.page_size:(page + 1) * self.page_size]
+                return reply(200, {"list": chunk, "hasNext": (page + 1) * self.page_size < len(items)})
+            prefix = f"mw/v1/profile/{profile_id}/bill/export/pdf/"
+            if path.startswith(prefix):
+                ids = urllib.parse.unquote(path.removeprefix(prefix))
+                if ids in self.failing:
+                    return reply(500, {"message": "errore temporaneo"})
+                if ids in self.pdfs:
+                    return portal.Response(200, {"content-type": "application/pdf"}, self.pdfs[ids])
+        return reply(404, {"message": "not found"})
+
+    def downloads(self):
+        return [p.rsplit("/", 1)[1] for m, p, q in self.calls if "/bill/export/pdf/" in p]
+
+
+def reply(status, payload):
+    return portal.Response(status, {"content-type": "application/json"}, json.dumps(payload).encode())
+
+
+@pytest.fixture
+def hera_portal(tmp_path, monkeypatch):
+    fake = FakePortal(tmp_path)
+    monkeypatch.setattr(portal, "urllib_transport", fake)
+    monkeypatch.setattr(sync, "PAUSE_S", 0)
+    monkeypatch.setenv("HERA_EMAIL", EMAIL)
+    monkeypatch.setenv("HERA_PASSWORD", PASSWORD)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    return fake
+
+
+def hera(data, *args):
+    return main(["--data-dir", str(data.root), *args])
+
+
+def import_by_hand(conn, data, tmp_path):
+    """The January-February 2025 electricity and gas bill, issued 10.03.2025, from a file."""
+    make_pdf(tmp_path / "by_hand" / "bolletta.pdf", [legacy_bill(), GAS_PAGE])
+    import_paths(conn, data, [tmp_path / "by_hand"])
+    rebuild_daily_usage(conn)
+
+
+def standard_portal(fake):
+    """Four bundles: the one imported by hand, a newer electricity bill, a waste bill and a
+    water bill without PDF."""
+    fake.bills[EMAIL]["P-1"] = [
+        bundle("100", date(2025, 3, 11), ["ELECTRIC", "GAS"], codes=(POD, PDR.lstrip("0"))),
+        bundle("200", date(2025, 5, 12), ["ELECTRIC"]),
+        bundle("300", date(2025, 6, 1), ["ENVIRONMENT"], codes=()),
+        bundle("400", date(2025, 7, 1), ["WATER"], codes=("W-1",), available=False),
+    ]
+    fake.pdf("100", [legacy_bill(), GAS_PAGE])
+    fake.pdf("200", [legacy_bill(start="01.03.2025", end="30.04.2025", issued="12.05.2025")])
+
+
+def statuses(conn):
+    return dict(conn.execute("SELECT bill_id_refs, status FROM portal_bills").fetchall())
+
+
+def test_first_sync_downloads_only_what_is_missing(hera_portal, conn, data, tmp_path, capsys):
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+
+    assert hera(data, "portal", "sync", "-v") == 0
+    out = capsys.readouterr().out
+    assert hera_portal.downloads() == ["200"]
+    assert statuses(conn) == {"100": "matched", "200": "downloaded", "300": "out_of_scope", "400": "unavailable"}
+    assert "Account default (s***@example.com)" in out
+    assert "1 customer profile(s), 4 bill(s) listed, issued 2025-03-11 .. 2025-07-01" in out
+    assert "ok      2025-05-12 ELECTRIC: 1 period(s)" in out
+    assert "1  found among the imported bills" in out and "1  downloaded and imported" in out
+    assert "INFO    [portal_bill_missing] account default: bill issued 2025-07-01 (WATER)" in out
+    for private in (PASSWORD, "Via Finta", "Nome", "P-1"):
+        assert private not in out
+
+    doc = conn.execute("SELECT source, original_name FROM documents d JOIN portal_bills b ON b.document_id = d.id"
+                       " WHERE b.bill_id_refs = '200'").fetchone()
+    assert tuple(doc) == ("portal", "hera_2025-05-12.pdf")
+    assert conn.execute("SELECT COUNT(*) FROM v_periods WHERE utility = 'electricity'").fetchone()[0] == 2
+    services = conn.execute("SELECT type, utility FROM portal_bill_services s JOIN portal_bills b"
+                            " ON b.id = s.portal_bill_id WHERE b.bill_id_refs = '100' ORDER BY type").fetchall()
+    assert [tuple(s) for s in services] == [("ELECTRIC", "electricity"), ("GAS", "gas")]
+
+
+def test_second_sync_downloads_nothing(hera_portal, conn, data, tmp_path, capsys):
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+    hera(data, "portal", "sync")
+    hera_portal.calls.clear()
+
+    assert hera(data, "portal", "sync") == 0
+    assert hera_portal.downloads() == []
+    assert "2  already in the archive" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 2
+
+
+def test_cancelled_bill_is_kept_but_not_counted(hera_portal, conn, data, tmp_path, capsys):
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+    hera(data, "portal", "sync")
+    before = conn.execute("SELECT SUM(quantity) FROM v_yearly_usage WHERE utility = 'electricity'").fetchone()[0]
+    assert before == 700  # 350 kWh in each of the two bills
+
+    # Hera cancels the May bill after it was first synced
+    hera_portal.bills[EMAIL]["P-1"][1] = bundle("200", date(2025, 5, 12), ["ELECTRIC"], state="REVERSED",
+                                                reversed_types=["ELECTRIC"])
+    assert hera(data, "portal", "sync", "-v") == 0
+    out = capsys.readouterr().out
+    assert "cancelled by Hera: 1 REVERSED (not counted)" in out
+    assert "[cancelled_bill] hera_2025-05-12.pdf electricity 2025-03-01..2025-04-30" in out
+    after = conn.execute("SELECT SUM(quantity) FROM v_yearly_usage WHERE utility = 'electricity'").fetchone()[0]
+    assert after == 350
+    assert conn.execute("SELECT COUNT(*) FROM v_periods").fetchone()[0] == 3  # still in the database
+
+    assert hera(data, "list", "--utility", "electricity") == 0
+    listing = capsys.readouterr().out.splitlines()
+    assert "(cancelled by Hera, not counted)" in [line for line in listing if "2025-03-01" in line][0]
+    assert "(cancelled" not in [line for line in listing if "2025-01-01" in line][0]
+
+
+def test_partly_cancelled_bundle_cancels_only_that_service(hera_portal, conn, data, tmp_path):
+    import_by_hand(conn, data, tmp_path)
+    hera_portal.bills[EMAIL]["P-1"] = [bundle("100", date(2025, 3, 10), ["ELECTRIC", "GAS"], codes=(POD, PDR),
+                                              state="PARTIALLY_REVERSED", reversed_types=["GAS"])]
+    assert hera(data, "portal", "sync") == 0
+    cancelled = conn.execute("SELECT p.utility FROM v_cancelled_periods c"
+                             " JOIN v_periods p ON p.period_id = c.period_id").fetchall()
+    assert [r[0] for r in cancelled] == ["gas"]
+    assert conn.execute("SELECT COUNT(*) FROM daily_usage WHERE utility = 'gas'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM daily_usage WHERE utility = 'electricity'").fetchone()[0] == 59
+
+
+def test_failed_download_is_retried_next_time(hera_portal, conn, data, tmp_path, capsys):
+    standard_portal(hera_portal)
+    hera_portal.failing.add("200")
+    assert hera(data, "portal", "sync") == 4
+    out = capsys.readouterr().out
+    assert "FAILED  2025-05-12 ELECTRIC: bill PDF: HTTP 500 (errore temporaneo)" in out
+    assert statuses(conn)["200"] == "failed"
+    assert "WARNING [portal_bill_missing]" in out and "download failed" in out
+
+    hera_portal.failing.clear()
+    assert hera(data, "portal", "sync") == 0
+    assert statuses(conn)["200"] == "downloaded"
+
+
+def test_dry_run_changes_nothing(hera_portal, conn, data, tmp_path, capsys):
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+    assert hera(data, "portal", "sync", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "1  to download" in out and "1  found among the imported bills" in out
+    assert "would download 2025-05-12 ELECTRIC" in out
+    assert "Dry run: nothing downloaded or recorded." in out
+    assert hera_portal.downloads() == []
+    assert conn.execute("SELECT COUNT(*) FROM portal_bills").fetchone()[0] == 0
+
+
+def test_same_file_as_one_imported_is_linked_not_duplicated(hera_portal, conn, data, tmp_path, capsys):
+    hera_portal.bills[EMAIL]["P-1"] = [bundle("500", date(2025, 3, 30), ["ELECTRIC"], codes=("IT999E99999999",))]
+    hera_portal.pdf("500", [legacy_bill(issued="30.03.2025")])
+    (tmp_path / "by_hand").mkdir()
+    (tmp_path / "by_hand" / "copy.pdf").write_bytes(hera_portal.pdfs["500"])
+    import_paths(conn, data, [tmp_path / "by_hand"])  # its POD differs from the portal's: no date match
+
+    assert hera(data, "portal", "sync") == 0
+    assert hera_portal.downloads() == ["500"]
+    assert statuses(conn) == {"500": "matched"}
+    assert "2025-03-30 ELECTRIC: same file as one already imported" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+
+
+def test_bill_list_pages_are_followed(hera_portal, conn, data):
+    hera_portal.page_size = 2
+    hera_portal.bills[EMAIL]["P-1"] = [bundle(str(n), date(2025, 1, n), ["ENVIRONMENT"], codes=()) for n in range(1, 6)]
+    assert hera(data, "portal", "sync") == 0
+    assert len(statuses(conn)) == 5
+    pages = [q.get("pageNumber") for m, p, q in hera_portal.calls if p.endswith("/bill/list")]
+    assert pages == [None, "1", "2"]
+
+
+def test_matching_tolerates_a_few_days_and_code_formats():
+    imported = [(1, sync.normalize_code(PDR), date(2025, 3, 10)), (2, POD, date(2025, 5, 12))]
+    near = portal.Bill.from_api(bundle("1", date(2025, 3, 13), ["GAS"], codes=("1",)))
+    far = portal.Bill.from_api(bundle("2", date(2025, 3, 14), ["GAS"], codes=(PDR,)))
+    other_supply = portal.Bill.from_api(bundle("3", date(2025, 5, 12), ["GAS"], codes=(PDR,)))
+    spaced = portal.Bill.from_api(bundle("4", date(2025, 5, 11), ["ELECTRIC"], codes=(f" {POD.lower()} ",)))
+    assert sync.find_match(near, imported, set()) == 1
+    assert sync.find_match(far, imported, set()) is None
+    assert sync.find_match(other_supply, imported, set()) is None
+    assert sync.find_match(spaced, imported, set()) == 2
+    assert sync.find_match(spaced, imported, {2}) is None  # already linked to another portal bill
+
+
+# --- accounts ----------------------------------------------------------------------
+
+def write_config(data, text):
+    data.root.mkdir(parents=True, exist_ok=True)
+    (data.root / "portal.toml").write_text(text)
+
+
+def test_accounts_from_portal_toml(hera_portal, conn, data, tmp_path, monkeypatch, capsys):
+    secret = tmp_path / "secret"
+    secret.write_text(PASSWORD + "\n")
+    monkeypatch.setenv("HERA_PASSWORD_2", PASSWORD)
+    write_config(data, f'''
+[[account]]
+name = "casa"
+email = "{EMAIL}"
+password_file = "{secret}"
+
+[[account]]
+name = "mare"
+email = "{EMAIL_2}"
+password_env = "HERA_PASSWORD_2"
+''')
+    standard_portal(hera_portal)
+    hera_portal.bills[EMAIL_2] = {"P-9": [bundle("900", date(2025, 2, 1), ["OTHER"], codes=())]}
+
+    assert hera(data, "portal", "sync") == 0
+    out = capsys.readouterr().out
+    assert "Account casa (s***@example.com)" in out and "Account mare (o***@example.com)" in out
+    accounts = conn.execute("SELECT account, COUNT(*) FROM portal_bills GROUP BY account ORDER BY account").fetchall()
+    assert [tuple(a) for a in accounts] == [("casa", 4), ("mare", 1)]
+
+    assert hera(data, "portal", "login-check", "--account", "mare") == 0
+    out = capsys.readouterr().out
+    assert "(account mare)" in out and "(account casa)" not in out
+    assert hera(data, "portal", "sync", "--account", "nope") == 2
+
+
+def test_one_refused_account_does_not_stop_the_others(hera_portal, conn, data, monkeypatch, capsys):
+    monkeypatch.setenv("WRONG", "wrong-password")
+    monkeypatch.setenv("RIGHT", PASSWORD)
+    write_config(data, f'[[account]]\nname = "a"\nemail = "{EMAIL_2}"\npassword_env = "WRONG"\n'
+                       f'[[account]]\nname = "b"\nemail = "{EMAIL}"\npassword_env = "RIGHT"\n')
+    hera_portal.bills[EMAIL_2] = {}
+    standard_portal(hera_portal)
+    assert hera(data, "portal", "sync") == 3
+    assert "FAILED  login: e-mail or password not accepted" in capsys.readouterr().err
+    assert conn.execute("SELECT DISTINCT account FROM portal_bills").fetchall()[0][0] == "b"
+
+
+@pytest.mark.parametrize("text, message", [
+    ('[[account]]\nname = "a"\nemail = "x@example.com"\npassword = "secret"\n', "not in portal.toml"),
+    ('[[account]]\nname = "a"\nemail = "x@example.com"\n', "set password_file or password_env"),
+    ('[[account]]\nname = "a"\nemail = "x@example.com"\npassword_env = "UNSET_VAR"\n', "UNSET_VAR is not set"),
+    ('[[account]]\nname = "a"\nemail = "x@example.com"\npassword_file = "/nonexistent/pw"\n', "cannot read password_file"),
+    ('[[account]]\nemail = "x@example.com"\npassword_env = "HOME"\n', "name and email are required"),
+    ('[[account]]\nname = "a"\nemail = "x@example.com"\npassword_env = "HOME"\n'
+     '[[account]]\nname = "a"\nemail = "y@example.com"\npassword_env = "HOME"\n', "used twice"),
+    ('name = "a"\n', "no [[account]] entries"),
+    ('[[account]\n', "portal.toml"),
+])
+def test_bad_portal_toml_is_explained(tmp_path, text, message):
+    config = tmp_path / "portal.toml"
+    config.write_text(text)
+    with pytest.raises(ValueError, match=message.replace("[", r"\[")):
+        portal.load_accounts(config, {"HOME": "/home/x"})
+
+
+def test_without_portal_toml_the_environment_is_one_account(tmp_path):
+    accounts = portal.load_accounts(tmp_path / "portal.toml", {"HERA_EMAIL": EMAIL, "HERA_PASSWORD": PASSWORD})
+    assert [(a.name, a.credentials.email) for a in accounts] == [("default", EMAIL)]

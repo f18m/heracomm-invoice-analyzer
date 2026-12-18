@@ -100,11 +100,13 @@ def _unit_price(conn) -> list[Finding]:
 
 
 def _coverage(conn) -> list[Finding]:
-    """Gaps and overlaps between consecutive periods of the same supply (adjustments aside)."""
+    """Gaps and overlaps between consecutive periods of the same supply (adjustments and
+    cancelled bills aside)."""
     findings = []
     rows = conn.execute(
         "SELECT * FROM v_periods WHERE kind = 'usage'"
         " AND period_id NOT IN (SELECT period_id FROM v_duplicate_periods)"
+        " AND period_id NOT IN (SELECT period_id FROM v_cancelled_periods)"
         " ORDER BY supply_id, period_start, period_end"
     ).fetchall()
     previous = None
@@ -145,7 +147,34 @@ def _duplicates(conn) -> list[Finding]:
     return findings
 
 
-CHECKS = [_stale_runs, _run_status, _bands, _unit_price, _coverage, _duplicates]
+def _portal(conn) -> list[Finding]:
+    """Cancelled bills (left out of the totals) and portal bills that are not in the archive."""
+    findings = []
+    for r in conn.execute(
+        "SELECT p.*, c.reversion_state FROM v_cancelled_periods c JOIN v_periods p ON p.period_id = c.period_id"
+        " ORDER BY p.utility, p.period_start"
+    ):
+        findings.append(Finding(
+            "cancelled_bill", "info",
+            f"{r['original_name']} {r['utility']} {r['period_start']}..{r['period_end']}: cancelled by Hera "
+            f"({r['reversion_state']}); not counted", r["document_id"], r["period_id"]))
+    for r in conn.execute(
+        "SELECT * FROM portal_bills WHERE status IN ('unavailable', 'failed') ORDER BY account, issue_date"
+    ):
+        services = ", ".join(row[0] for row in conn.execute(
+            "SELECT DISTINCT type FROM portal_bill_services WHERE portal_bill_id = ? ORDER BY type", (r["id"],)))
+        # no PDF on offer is Hera's choice, usually for old bills (the gap check covers the
+        # consequence); a failed download is worth a look
+        unavailable = r["status"] == "unavailable"
+        what = "the portal offers no PDF" if unavailable else f"download failed: {r['message']}"
+        findings.append(Finding(
+            "portal_bill_missing", "info" if unavailable else "warning",
+            f"account {r['account']}: bill issued {r['issue_date'] or '?'} ({services or 'no service listed'}) "
+            f"is not in the archive; {what}"))
+    return findings
+
+
+CHECKS = [_stale_runs, _run_status, _bands, _unit_price, _coverage, _duplicates, _portal]
 
 
 def run_checks(conn: sqlite3.Connection) -> list[Finding]:

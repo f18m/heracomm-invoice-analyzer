@@ -8,7 +8,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from hera_analyzer import __version__, portal
+from hera_analyzer import __version__, portal, sync
 from hera_analyzer.analysis import rebuild_daily_usage
 from hera_analyzer.checks import Finding, run_checks
 from hera_analyzer.config import DataDir
@@ -78,7 +78,9 @@ def cmd_check(args, data: DataDir) -> int:
 def cmd_list(args, data: DataDir) -> int:
     conn = connect(data.db_path)
     rows = conn.execute(
-        "SELECT * FROM v_periods WHERE (? IS NULL OR utility = ?) AND (? IS NULL OR supply_code = ? OR supply_name = ?)"
+        "SELECT p.*, c.period_id IS NOT NULL AS cancelled FROM v_periods p"
+        " LEFT JOIN v_cancelled_periods c ON c.period_id = p.period_id"
+        " WHERE (? IS NULL OR utility = ?) AND (? IS NULL OR supply_code = ? OR supply_name = ?)"
         " ORDER BY utility, supply_name, period_start",
         (args.utility, args.utility, args.supply, args.supply, args.supply),
     ).fetchall()
@@ -94,7 +96,8 @@ def cmd_list(args, data: DataDir) -> int:
             quantity = f"{r['quantity']:g} {r['unit']}" if r["quantity"] is not None else "-"
         total = f"{r['total_eur']:.2f}" if r["total_eur"] is not None else "-"
         print(f"{r['utility']:<12}{r['supply_name']:<{width}}{r['period_start']:<12}{r['period_end']:<12}"
-              f"{r['days']:>5}{quantity:>14}{total:>11}  {r['original_name']}")
+              f"{r['days']:>5}{quantity:>14}{total:>11}  {r['original_name']}"
+              f"{'  (cancelled by Hera, not counted)' if r['cancelled'] else ''}")
     return 0
 
 
@@ -170,20 +173,51 @@ def _shape(value):
     return "null" if value is None else type(value).__name__
 
 
+def _portal_accounts(args, data: DataDir) -> list[portal.Account]:
+    """The accounts to use: <data-dir>/portal.toml, else HERA_EMAIL and HERA_PASSWORD (asked
+    for in a terminal). --account picks one. Raises ValueError with what is wrong."""
+    config = data.root / portal.CONFIG_NAME
+    if config.exists():
+        accounts = portal.load_accounts(config)
+    else:
+        interactive = sys.stdin.isatty()
+        accounts = [portal.Account("default", portal.credentials_from_env(
+            prompt=input if interactive else None, prompt_secret=getpass.getpass if interactive else None))]
+    if args.account:
+        accounts = [a for a in accounts if a.name == args.account]
+        if not accounts:
+            raise ValueError(f"no account named {args.account!r}"
+                             + ("" if config.exists() else f" (no {config})"))
+    return accounts
+
+
+def _portal_failure(exc: portal.PortalError) -> int:
+    sys.stdout.flush()  # keep the progress lines before the failure
+    print(f"  FAILED  {exc}", file=sys.stderr)
+    return 3 if isinstance(exc, portal.LoginRejected) else 4
+
+
 def cmd_portal_login_check(args, data: DataDir) -> int:
     """Sign in to Hera's portal and read the bill list, without changing anything. Prints
     counts and dates only: no names, addresses, codes or tokens."""
-    interactive = sys.stdin.isatty()
     try:
-        creds = portal.credentials_from_env(prompt=input if interactive else None,
-                                            prompt_secret=getpass.getpass if interactive else None)
+        accounts = _portal_accounts(args, data)
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    worst = 0
+    for account in accounts:
+        worst = max(worst, _login_check(args, account))
+    if worst == 0:
+        print("Login check passed.")
+    return worst
+
+
+def _login_check(args, account: portal.Account) -> int:
     client = portal.PortalClient()
-    print(f"Signing in to Hera Servizi Online as {_mask_email(creds.email)}")
+    print(f"Signing in to Hera Servizi Online as {_mask_email(account.credentials.email)} (account {account.name})")
     try:
-        client.login(creds)
+        client.login(account.credentials)
         validity = f" (token valid {client.expires_in // 60} min)" if client.expires_in else ""
         print(f"  ok      login{validity}")
         client.user()
@@ -220,14 +254,75 @@ def cmd_portal_login_check(args, data: DataDir) -> int:
                 print(f"  ok      bill PDF: newest bill ({newest[1].issued}) saved to {target}, "
                       f"{len(content) // 1024} KB{named}")
     except portal.PortalError as exc:
-        sys.stdout.flush()  # keep the progress lines before the failure
-        print(f"  FAILED  {exc}", file=sys.stderr)
-        return 3 if isinstance(exc, portal.LoginRejected) else 4
+        return _portal_failure(exc)
     if args.fields:
         print("Field structure (names and types only, no values):")
         print(json.dumps(shapes, indent=2))
-    print("Login check passed.")
     return 0
+
+
+SYNC_ACTIONS = [
+    ("out_of_scope", "not read by this program (waste/TARI, other)"),
+    ("known", "already in the archive"),
+    ("matched", "found among the imported bills"),
+    ("download", "to download"),
+    ("downloaded", "downloaded and imported"),
+    ("unavailable", "no PDF offered by the portal"),
+    ("failed", "download failed (tried again next time)"),
+]
+
+
+def _services(services) -> str:
+    return ", ".join(services) or "no service listed"
+
+
+def cmd_portal_sync(args, data: DataDir) -> int:
+    """Download the portal's new bills into the archive and import them."""
+    try:
+        accounts = _portal_accounts(args, data)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    conn = connect(data.db_path)
+    worst, runs = 0, []
+
+    def downloaded(d: sync.Download) -> None:
+        when = d.issued or "undated"
+        if d.periods is None:
+            print(f"    FAILED  {when} {_services(d.services)}: {d.message}")
+        elif d.message:
+            print(f"    ok      {when} {_services(d.services)}: {d.message}")
+        else:
+            print(f"    ok      {when} {_services(d.services)}: {d.periods} period(s)")
+
+    for account in accounts:
+        print(f"Account {account.name} ({_mask_email(account.credentials.email)})")
+        try:
+            report = sync.sync_account(conn, data, portal.PortalClient(), account, dry_run=args.dry_run,
+                                       on_download=downloaded)
+        except portal.PortalError as exc:
+            worst = max(worst, _portal_failure(exc))
+            continue
+        span = f", issued {report.first_issued} .. {report.last_issued}" if report.first_issued else ""
+        print(f"  {report.profiles} customer profile(s), {report.listed} bill(s) listed{span}")
+        for action, label in SYNC_ACTIONS:
+            if report.actions[action]:
+                print(f"  {report.actions[action]:>4}  {label}")
+        for planned in sorted(report.planned, key=lambda d: d.issued or date.min):
+            print(f"        would download {planned.issued or 'undated'} {_services(planned.services)}")
+        if report.cancelled:
+            states = ", ".join(f"{n} {state}" for state, n in sorted(report.cancelled.items()))
+            print(f"  cancelled by Hera: {states} (not counted)")
+        if report.actions["failed"]:
+            worst = max(worst, 4)
+        runs.extend(report.runs)
+    if args.dry_run:
+        print("Dry run: nothing downloaded or recorded.")
+        return worst
+    if runs:
+        _print_runs(runs)
+    _print_findings(_refresh(conn), args.verbose)
+    return worst
 
 
 def _iso_date(text: str) -> date:
@@ -281,20 +376,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("what", choices=sorted(EXPORTS))
     p.add_argument("--out", help="output file (default: <what>.csv); - for standard output")
 
-    p = add("portal", None, "Hera's Servizi Online portal (credentials from HERA_EMAIL and HERA_PASSWORD).")
+    p = add("portal", None, "Hera's Servizi Online portal: accounts in <data-dir>/portal.toml, "
+                            "else HERA_EMAIL and HERA_PASSWORD.")
     portal_sub = p.add_subparsers(dest="portal_command", required=True)
     check = portal_sub.add_parser(
         "login-check", help="sign in and read the bill list, changing nothing",
         description="Sign in to Hera's Servizi Online portal and read the bill list, changing nothing. "
-                    "Credentials come from HERA_EMAIL and HERA_PASSWORD (or HERA_PASSWORD_FILE); when they "
-                    "are not set and this is a terminal, they are asked for. The output holds counts and "
-                    "dates only. Exit code 3 if the login is refused, 4 if the portal fails.")
+                    "Accounts come from <data-dir>/portal.toml, else HERA_EMAIL and HERA_PASSWORD (or "
+                    "HERA_PASSWORD_FILE), asked for when not set and this is a terminal. The output holds "
+                    "counts and dates only. Exit code 3 if a login is refused, 4 if the portal fails.")
     check.set_defaults(func=cmd_portal_login_check)
+    check.add_argument("--account", help="only this account (its name in portal.toml)")
     check.add_argument("--since", type=_iso_date, help="ask for bills issued since this date (YYYY-MM-DD); "
                        "default: what the portal returns without a date filter")
     check.add_argument("--fields", action="store_true",
                        help="also print the field names and types of the portal's records (no values)")
     check.add_argument("--pdf", metavar="DIR", help="also download the newest bill's PDF into DIR")
+
+    sync_p = portal_sub.add_parser(
+        "sync", help="download the portal's new bills and import them",
+        description="Sign in to every account, list its bills, download those not in the archive yet "
+                    "(electricity, gas and water; waste/TARI and other services are skipped) and import "
+                    "them. Bills already imported from files are recognised by POD/PDR and issue date and "
+                    "not downloaded again. Bills Hera cancelled are kept but not counted. Exit code 3 if "
+                    "a login is refused, 4 if the portal or a download fails.")
+    sync_p.set_defaults(func=cmd_portal_sync)
+    sync_p.add_argument("--account", help="only this account (its name in portal.toml)")
+    sync_p.add_argument("--dry-run", action="store_true", help="say what would be downloaded; change nothing")
+    sync_p.add_argument("-v", "--verbose", action="store_true", help="also show info-level check findings")
 
     p = add("dump-text", cmd_dump_text, "Print the text the parsers see in a PDF (contains personal data).")
     p.add_argument("pdf")
