@@ -215,3 +215,6 @@ __marimo__/
 
 # Billing files
 bills/
+
+# HTTP captures from the browser: they contain session tokens and personal data
+*.har

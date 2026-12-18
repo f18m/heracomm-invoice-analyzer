@@ -86,7 +86,7 @@ class InvoiceAnalyzer:
                 return m
         return None
 
-    def __extract_spesa_with_fallback(self, text: str, voce_spesa: str, formato: str) -> float:
+    def __extract_spesa_with_fallback(self, text: str, voce_spesa: str, formato: str) -> float | None:
         # Prima prova il formato rilevato, poi i regex degli altri formati come fallback.
         ordered_formats = [formato] + [f for f in InvoiceAnalyzer.REGEX_SPESE_IN_EURO.keys() if f != formato]
         for fmt in ordered_formats:
@@ -94,7 +94,8 @@ class InvoiceAnalyzer:
             match = re.search(regex, text, flags=re.IGNORECASE | re.DOTALL)
             if match:
                 return self.__italian_number_to_float_safe(match.group(1))
-        return 0.0
+        # Valore mancante, non zero: uno 0.0 sembrerebbe un dato valido e falserebbe i totali.
+        return None
 
     def __estrai_testo_delle_sotto_bollette(self, pdf_path: str) -> list[str]:
         """Estrae i dati richiesti da una singola bolletta PDF Hera e ritorna una lista
@@ -227,6 +228,10 @@ class InvoiceAnalyzer:
         voci_spesa = {}
         for voce_spesa in InvoiceAnalyzer.REGEX_SPESE_IN_EURO[formato].keys():
             voci_spesa[voce_spesa] = self.__extract_spesa_with_fallback(text, voce_spesa, formato)
+
+        voci_mancanti = [voce for voce, valore in voci_spesa.items() if valore is None]
+        if voci_mancanti:
+            print(f"⚠️ Attenzione: voci di spesa non trovate in {nome_file} ({periodo_inizio:%d.%m.%Y}-{periodo_fine:%d.%m.%Y}): {', '.join(voci_mancanti)}")
 
         # Fine estrazione
         if self.verbose > 1:
