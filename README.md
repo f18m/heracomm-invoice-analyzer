@@ -86,7 +86,7 @@ hera portal sync               # download the missing bills and import them
   `--account casa` limits either command to one of them.
 - **What is downloaded.** Bills for electricity, gas and water. Waste (TARI) and other services
   are listed but skipped. A bill you already imported from a file is recognised (same POD/PDR,
-  issue date within 7 days) and not downloaded again; run `--dry-run` first to see what will be,
+  issue date within 7 days; the codes come from the portal's contract list) and not downloaded again; run `--dry-run` first to see what will be,
   and why each of those bills matched none you imported.
   A failed download is tried again at the next sync. Each sync only downloads what is new, so it
   can run daily (e.g. from cron).
