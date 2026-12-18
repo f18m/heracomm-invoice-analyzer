@@ -4,8 +4,9 @@ Household bill analyzer for the [HERA Italian Utility](https://www.gruppohera.it
 It archives your bill PDFs, reads consumption and costs from them into a SQLite database,
 checks the data for gaps and misreadings, and produces weekly and yearly charts.
 
-Today it reads **electricity** bills. The database is ready for gas and water; their parsers
-come next.
+It reads **electricity** and **gas** bills (gas pages come inside the same PDFs), and keeps
+each supply apart: every bill is filed under its meter point, the POD for electricity and the
+PDR for gas, so several homes or contracts can share one database. Water bills come next.
 
 ## Agent policy
 
@@ -27,10 +28,13 @@ Then run the command as `uv run hera ...`, or activate `.venv` and run `hera ...
 
 ```
 hera import ~/Documents/bollette          # PDFs, folders (searched recursively) or ZIP files
-hera list                                 # the billed periods found
+hera supplies                             # the supplies (POD/PDR) found
+hera supplies label IT001E12345678 Casa   # a name shown instead of the code
+hera list [--utility gas] [--supply Casa] # the billed periods found
 hera check                                # gaps, overlaps, misread values; exit code 1 on errors
-hera report                               # weekly and yearly HTML pages in data/report/
-hera export csv weekly --out weekly.csv   # also: periods, electricity-periods, daily, yearly, checks
+hera report                               # weekly and yearly HTML pages per supply, in data/report/
+hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity-periods,
+                                          # gas-periods, daily, yearly, checks; --out - for stdout
 ```
 
 `make run FOLDER=<folder>` runs `import` and `report` in one go.
@@ -39,8 +43,15 @@ hera export csv weekly --out weekly.csv   # also: periods, electricity-periods, 
   same file is never imported twice, whatever its name; your originals are left untouched.
 - **Nothing is silently zero.** A value the parser can't find is left empty and reported as a
   `partial` import; weekly costs touching it stay empty instead of looking low.
-- **Overlapping bills** (e.g. a re-billing): the newer bill counts for the shared days.
+- **Overlapping bills add up.** A bill charges the actual consumption since the last reading
+  plus an estimate up to its end date, minus what the previous bill had estimated for the same
+  days ("Ricalcolo consumi già fatturati in acconto"). Its amounts are net, so all bills count.
+  Spreading net amounts evenly can give a day a low or negative share; totals are exact. The
+  same bill imported from two different files counts once (`hera check` flags it).
+- **Adjustments.** A section with a cost but no consumption (e.g. "Altre partite" charged by an
+  ARERA decision) is kept as an `adjustment`: in the yearly cost, not in the consumption charts.
 - **New parser versions:** `hera reparse` reads the archived PDFs again; older results are kept.
+  `hera check` says when it is needed, e.g. after an upgrade.
 - **A bill that isn't read correctly:** `hera dump-text <pdf>` prints the text the parser sees.
   It contains personal data: remove it before sharing.
 
@@ -52,7 +63,7 @@ Chosen with `--data-dir`, else `$HERA_DATA_DIR`, else `./data` (git-ignored):
 data/
   hera.db          SQLite database
   pdfs/ab/ab…….pdf archived bills, named by SHA-256
-  report/          output of `hera report`
+  report/          output of `hera report`, one folder per supply
 ```
 
 ### Reading the database (e.g. from Grafana)
@@ -62,14 +73,18 @@ read-only and use these views; they are the stable interface:
 
 | View | One row per | Main columns |
 |---|---|---|
-| `v_periods` | billed period (all utilities) | `utility`, `period_start`, `period_end`, `days`, `quantity`, `unit`, `total_eur`, `original_name` |
-| `v_electricity_periods` | electricity period | as above, plus `f1_kwh`, `f23_kwh`, `materia_energia_eur`, `trasporto_e_contatore_eur`, `oneri_di_sistema_eur`, `imposte_e_iva_eur` |
-| `daily_usage` (table) | day | `utility`, `day`, `quantity`, `cost_eur`, `materia_eur` |
-| `v_weekly_usage` | utility × year × week | `week_start`, `week_end`, `quantity`, `quantity_per_day`, `cost_eur`, `days_covered` |
-| `v_yearly_usage` | utility × year | `quantity`, `cost_eur`, `days_covered`, `coverage_pct` |
+| `v_supplies` | supply (POD or PDR) | `supply_id`, `utility`, `code`, `label`, `name` (label, else code), `first_day`, `last_day` |
+| `v_periods` | billed period (all utilities) | `utility`, `supply_id`, `supply_code`, `supply_name`, `kind` (`usage`/`adjustment`), `period_start`, `period_end`, `days`, `issue_date`, `quantity`, `unit`, `total_eur`, `original_name` |
+| `v_electricity_periods` | electricity period | as above, plus `f1_kwh`, `f23_kwh`, `materia_energia_eur`, `trasporto_e_contatore_eur`, `oneri_di_sistema_eur`, `trasporto_e_oneri_eur`, `imposte_e_iva_eur` |
+| `v_gas_periods` | gas period | as `v_periods`, plus `materia_gas_eur`, `trasporto_e_contatore_eur`, `oneri_di_sistema_eur`, `trasporto_e_oneri_eur`, `imposte_e_iva_eur` |
+| `v_daily_usage` | supply × day | `supply_name`, `utility`, `day`, `quantity`, `unit`, `cost_eur`, `materia_eur`, `periods` |
+| `v_weekly_usage` | supply × year × week | `supply_name`, `week_start`, `week_end`, `quantity`, `quantity_per_day`, `cost_eur`, `days_covered` |
+| `v_yearly_usage` | supply × year | `supply_name`, `quantity`, `cost_eur`, `adjustments_eur`, `total_cost_eur`, `days_covered`, `coverage_pct` |
 | `check_results` (table) | finding of `hera check` | `check_name`, `severity`, `message` |
 
-Each period is spread evenly over its days. Weeks are 7-day blocks counted from 1 January, so a
+Bills until 2022 print transport and system charges as one line: it is in
+`trasporto_e_oneri_eur`, and the two separate columns are empty. Each period is spread evenly
+over its days. Weeks are 7-day blocks counted from 1 January, so a
 week number covers the same dates every year; week 52 also takes 31 December (and 30 December
 in leap years). Dates are ISO text (`YYYY-MM-DD`).
 

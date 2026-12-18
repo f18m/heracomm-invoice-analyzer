@@ -25,12 +25,18 @@ class ParsedPeriod:
     unit: str
     total_eur: float | None
     issue_date: date | None = None
+    # national code of the supply: POD (electricity) or PDR (gas)
+    supply_code: str | None = None
+    # usage: consumption billed for the period; adjustment: a cost with no consumption
+    kind: str = "usage"
     values: dict[str, ParsedValue] = field(default_factory=dict)
 
     @property
     def missing(self) -> list[str]:
         """Names of values that were looked for and not found."""
         names = [name for name, v in self.values.items() if v.value is None]
+        if self.supply_code is None:
+            names.insert(0, "supply_code")
         if self.total_eur is None:
             names.insert(0, "total_eur")
         return names
@@ -58,5 +64,6 @@ def extract_pages(pdf_path: Path) -> list[str]:
 
 def all_parsers() -> list[Parser]:
     from hera_analyzer.parsing.electricity import ElectricityParser
+    from hera_analyzer.parsing.gas import GasParser
 
-    return [ElectricityParser()]
+    return [ElectricityParser(), GasParser()]

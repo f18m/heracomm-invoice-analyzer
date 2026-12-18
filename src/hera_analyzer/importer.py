@@ -24,7 +24,9 @@ class ImportReport:
 
 @dataclass
 class RunOutcome:
+    document_id: int
     document: str
+    parser: str
     status: str
     periods: int
     message: str | None
@@ -112,6 +114,14 @@ def parse_document(conn: sqlite3.Connection, data: DataDir, document_id: int,
     return outcomes
 
 
+def supply_id(conn: sqlite3.Connection, utility: str, code: str | None) -> int:
+    """The supply with this code (None: the utility's unidentified supply), created if new."""
+    row = conn.execute("SELECT id FROM supplies WHERE utility = ? AND code IS ?", (utility, code)).fetchone()
+    if row:
+        return row["id"]
+    return conn.execute("INSERT INTO supplies (utility, code) VALUES (?, ?)", (utility, code)).lastrowid
+
+
 def _store_run(conn, document_id, name, parser, result: ParseResult, failure: str | None) -> RunOutcome:
     if failure:
         status, message = "failed", failure
@@ -131,16 +141,18 @@ def _store_run(conn, document_id, name, parser, result: ParseResult, failure: st
         ).lastrowid
         for seq, p in enumerate(result.periods, start=1):
             period_id = conn.execute(
-                "INSERT INTO billing_periods (run_id, document_id, seq, utility, layout, period_start, period_end,"
-                " issue_date, quantity, unit, total_eur) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (run_id, document_id, seq, p.utility, p.layout, p.period_start.isoformat(), p.period_end.isoformat(),
+                "INSERT INTO billing_periods (run_id, document_id, seq, utility, supply_id, kind, layout,"
+                " period_start, period_end, issue_date, quantity, unit, total_eur)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, document_id, seq, p.utility, supply_id(conn, p.utility, p.supply_code), p.kind, p.layout,
+                 p.period_start.isoformat(), p.period_end.isoformat(),
                  p.issue_date.isoformat() if p.issue_date else None, p.quantity, p.unit, p.total_eur),
             ).lastrowid
             conn.executemany(
                 "INSERT INTO period_values (period_id, name, value, unit) VALUES (?, ?, ?, ?)",
                 [(period_id, n, v.value, v.unit) for n, v in p.values.items()],
             )
-    return RunOutcome(name, status, len(result.periods), message)
+    return RunOutcome(document_id, name, parser.name, status, len(result.periods), message)
 
 
 def reparse(conn: sqlite3.Connection, data: DataDir, everything: bool = False) -> list[RunOutcome]:

@@ -1,9 +1,10 @@
 from datetime import date
 
 import pytest
-from conftest import flat_bill, import_bills
+from conftest import PDR, POD, POD_2, flat_bill, gas_bill, import_bills, make_pdf
 
 from hera_analyzer.analysis import rebuild_daily_usage
+from hera_analyzer.importer import import_paths
 
 YEAR_2025 = [  # six back-to-back bimonthly bills
     (date(2025, 1, 1), date(2025, 2, 28)), (date(2025, 3, 1), date(2025, 4, 30)),
@@ -58,22 +59,46 @@ def test_bill_across_new_year_is_split_between_years(conn, data, tmp_path):
     assert per_year == {2024: 31, 2025: 31}
 
 
-def test_newer_bill_wins_on_overlap_by_period_end(conn, data, tmp_path):
+def test_overlapping_bills_add_up(conn, data, tmp_path):
+    # the second bill bills February-April net of the first one's estimate: both count
     import_bills(conn, data, tmp_path / "in", [flat_bill(date(2025, 2, 1), date(2025, 3, 31), 10),
                                                flat_bill(date(2025, 2, 1), date(2025, 4, 30), 30)])
-    total = conn.execute("SELECT SUM(quantity), COUNT(*) FROM daily_usage").fetchone()
-    assert tuple(total) == (pytest.approx(89 * 30), 89)
+    daily = conn.execute("SELECT SUM(quantity), COUNT(*), SUM(periods) FROM v_daily_usage").fetchone()
+    assert tuple(daily) == (pytest.approx(59 * 10 + 89 * 30), 89, 59 * 2 + 30)
+    year = conn.execute("SELECT * FROM v_yearly_usage").fetchone()
+    assert (year["days_covered"], year["quantity"]) == (89, pytest.approx(59 * 10 + 89 * 30))
+    week6 = weekly(conn)[5]  # 5-11 February, covered by both bills
+    assert (week6["days_covered"], week6["periods"], week6["quantity_per_day"]) == (7, 2, pytest.approx(40))
 
 
-def test_newer_bill_wins_on_overlap_by_issue_date(conn, data, tmp_path):
-    import_bills(conn, data, tmp_path / "in", [flat_bill(date(2025, 2, 1), date(2025, 4, 30), 10),
-                                               flat_bill(date(2025, 2, 1), date(2025, 3, 31), 30)])
-    # issue dates are not parsed yet; set them as a future parser would
-    conn.execute("UPDATE billing_periods SET issue_date = '2025-05-10' WHERE period_end = '2025-04-30'")
-    conn.execute("UPDATE billing_periods SET issue_date = '2025-06-20' WHERE period_end = '2025-03-31'")
+def test_same_bill_from_two_files_counts_once(conn, data, tmp_path):
+    bill = flat_bill(date(2025, 1, 1), date(2025, 1, 31))
+    make_pdf(tmp_path / "in" / "a.pdf", [bill])
+    make_pdf(tmp_path / "in" / "b.pdf", ["Copia conforme\n", bill])  # other bytes, same bill
+    import_paths(conn, data, [tmp_path / "in"])
     rebuild_daily_usage(conn)
-    total = conn.execute("SELECT SUM(quantity) FROM daily_usage").fetchone()[0]
-    assert total == pytest.approx(59 * 30 + 30 * 10)
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 2
+    assert conn.execute("SELECT SUM(quantity) FROM v_daily_usage").fetchone()[0] == pytest.approx(310)
+
+
+def test_supplies_are_kept_apart(conn, data, tmp_path):
+    import_bills(conn, data, tmp_path / "in", [flat_bill(date(2025, 1, 1), date(2025, 1, 31), 10, pod=POD),
+                                               flat_bill(date(2025, 1, 1), date(2025, 1, 31), 20, pod=POD_2),
+                                               gas_bill("01.01.2025", "31.01.2025", smc="62")])
+    yearly = {(r["utility"], r["supply_code"]): r["quantity"] for r in conn.execute("SELECT * FROM v_yearly_usage")}
+    assert yearly == {("electricity", POD): pytest.approx(310), ("electricity", POD_2): pytest.approx(620),
+                      ("gas", PDR): pytest.approx(62)}
+    assert {r["supply_code"] for r in weekly(conn)} == {POD, POD_2, PDR}
+
+
+def test_adjustments_count_in_yearly_cost_only(conn, data, tmp_path):
+    adjustment = ("Bolletta energia elettrica\nPeriodo: dal 01.01.2024 al 31.03.2025\n"
+                  f"POD (Punto di prelievo): {POD}\nAltre partite\nTotale bolletta/contratto 16,25 €\n")
+    import_bills(conn, data, tmp_path / "in", [flat_bill(s, e) for s, e in YEAR_2025] + [adjustment])
+    year = conn.execute("SELECT * FROM v_yearly_usage").fetchone()
+    assert (year["quantity"], year["cost_eur"]) == (pytest.approx(3650), pytest.approx(730))
+    assert (year["adjustments_eur"], year["total_cost_eur"]) == (pytest.approx(16.25), pytest.approx(746.25))
+    assert sum(w["cost_eur"] for w in weekly(conn)) == pytest.approx(730)
 
 
 def test_gap_leaves_weeks_out(conn, data, tmp_path):

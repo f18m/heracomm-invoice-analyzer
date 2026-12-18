@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Riepilogo Annuale Consumi e Costi</title>
+    <title>Riepilogo Annuale - {{ titolo }}</title>
     <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
     <style>
         * {
@@ -68,7 +68,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1>Riepilogo Annuale Energia Elettrica</h1>
+            <h1>Riepilogo Annuale - {{ titolo }}</h1>
             <p>Confronto tra costo totale annuo e consumo totale annuo</p>
         </div>
         <div class="chart-container">
@@ -93,7 +93,7 @@
 
         const traceConsumi = {
             x: yearlyData.anni,
-            y: yearlyData.consumi_totali_kwh,
+            y: yearlyData.consumi_totali,
             type: 'scatter',
             mode: 'lines+markers',
             name: 'Consumo Totale Annuo',
@@ -106,7 +106,7 @@
                 color: '#f97316'
             },
             yaxis: 'y2',
-            hovertemplate: '<b>Anno %{x}</b><br>Consumo totale: %{y:.2f} kWh<extra></extra>'
+            hovertemplate: '<b>Anno %{x}</b><br>Consumo totale: %{y:.2f} {{ unit }}<extra></extra>'
         };
 
         const layout = {
@@ -128,7 +128,7 @@
                 zerolinecolor: '#cbd5e1'
             },
             yaxis2: {
-                title: 'Consumo Totale (kWh)',
+                title: 'Consumo Totale ({{ unit }})',
                 overlaying: 'y',
                 side: 'right',
                 rangemode: 'tozero'

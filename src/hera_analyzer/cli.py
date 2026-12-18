@@ -17,12 +17,18 @@ from hera_analyzer.report import write_report
 
 STATUS_MARK = {"ok": "ok     ", "partial": "PARTIAL", "not_applicable": "skipped", "failed": "FAILED "}
 SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+UTILITIES = ["electricity", "gas", "water"]
 
 
 def _print_runs(outcomes: list[RunOutcome]) -> None:
+    """One line per run, leaving out parsers that found nothing in a document another
+    parser did read (an electricity-only PDF has no gas bill)."""
+    found = {o.document_id for o in outcomes if o.status != "not_applicable"}
     for o in outcomes:
+        if o.status == "not_applicable" and o.document_id in found:
+            continue
         detail = f" - {o.message}" if o.message else ""
-        print(f"  {STATUS_MARK[o.status]} {o.document}: {o.periods} period(s){detail}")
+        print(f"  {STATUS_MARK[o.status]} {o.document} ({o.parser}): {o.periods} period(s){detail}")
 
 
 def _print_findings(findings: list[Finding], verbose: bool) -> None:
@@ -69,18 +75,44 @@ def cmd_check(args, data: DataDir) -> int:
 def cmd_list(args, data: DataDir) -> int:
     conn = connect(data.db_path)
     rows = conn.execute(
-        "SELECT * FROM v_periods WHERE (? IS NULL OR utility = ?) ORDER BY utility, period_start",
-        (args.utility, args.utility),
+        "SELECT * FROM v_periods WHERE (? IS NULL OR utility = ?) AND (? IS NULL OR supply_code = ? OR supply_name = ?)"
+        " ORDER BY utility, supply_name, period_start",
+        (args.utility, args.utility, args.supply, args.supply, args.supply),
     ).fetchall()
     if not rows:
-        print("No billed periods yet. Run `hera import <folder>`.")
+        print("No billed periods found. Run `hera import <folder>`.")
         return 0
-    print(f"{'utility':<12}{'from':<12}{'to':<12}{'days':>5}{'quantity':>12}{'total EUR':>11}  document")
+    width = max(len("supply"), *(len(r["supply_name"]) for r in rows)) + 2
+    print(f"{'utility':<12}{'supply':<{width}}{'from':<12}{'to':<12}{'days':>5}{'quantity':>14}{'total EUR':>11}  document")
     for r in rows:
-        quantity = f"{r['quantity']:g} {r['unit']}" if r["quantity"] is not None else "-"
+        if r["kind"] == "adjustment":
+            quantity = "adjustment"
+        else:
+            quantity = f"{r['quantity']:g} {r['unit']}" if r["quantity"] is not None else "-"
         total = f"{r['total_eur']:.2f}" if r["total_eur"] is not None else "-"
-        print(f"{r['utility']:<12}{r['period_start']:<12}{r['period_end']:<12}{r['days']:>5}{quantity:>12}"
-              f"{total:>11}  {r['original_name']}")
+        print(f"{r['utility']:<12}{r['supply_name']:<{width}}{r['period_start']:<12}{r['period_end']:<12}"
+              f"{r['days']:>5}{quantity:>14}{total:>11}  {r['original_name']}")
+    return 0
+
+
+def cmd_supplies(args, data: DataDir) -> int:
+    conn = connect(data.db_path)
+    if args.action == "label":
+        with conn:
+            changed = conn.execute("UPDATE supplies SET label = ? WHERE code = ? OR label = ?",
+                                   (args.label or None, args.supply, args.supply)).rowcount
+        if not changed:
+            print(f"error: no supply with code or label {args.supply!r}", file=sys.stderr)
+            return 2
+    # supplies left without periods (e.g. "unidentified" ones after a reparse) are not shown
+    rows = conn.execute("SELECT * FROM v_supplies WHERE periods > 0 ORDER BY utility, name").fetchall()
+    if not rows:
+        print("No supplies yet. Run `hera import <folder>`.")
+        return 0
+    print(f"{'utility':<12}{'code':<18}{'label':<24}{'from':<12}{'to':<12}{'periods':>7}")
+    for r in rows:
+        print(f"{r['utility']:<12}{r['code'] or '(unidentified)':<18}{r['label'] or '-':<24}"
+              f"{r['first_day'] or '-':<12}{r['last_day'] or '-':<12}{r['periods']:>7}")
     return 0
 
 
@@ -88,14 +120,20 @@ def cmd_report(args, data: DataDir) -> int:
     conn = connect(data.db_path)
     rebuild_daily_usage(conn)
     out_dir = Path(args.out) if args.out else data.root / "report"
-    for path in write_report(conn, out_dir, args.utility):
+    written = write_report(conn, out_dir, args.utility, args.supply)
+    for path in written:
         print(f"Wrote {path}")
+    if not written:
+        print("No supply with billed consumption matches; nothing written.")
     return 0
 
 
 def cmd_export(args, data: DataDir) -> int:
     conn = connect(data.db_path)
     rebuild_daily_usage(conn)
+    if args.out == "-":
+        export_csv(conn, args.what, None)
+        return 0
     out = Path(args.out) if args.out else Path(f"{args.what}.csv")
     rows = export_csv(conn, args.what, out)
     print(f"Wrote {rows} row(s) to {out}")
@@ -134,16 +172,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true", help="also show info-level findings")
 
     p = add("list", cmd_list, "List the billed periods.")
-    p.add_argument("--utility", choices=["electricity", "gas", "water"])
+    p.add_argument("--utility", choices=UTILITIES)
+    p.add_argument("--supply", help="only this supply (POD/PDR code or label)")
 
-    p = add("report", cmd_report, "Write the weekly and yearly HTML pages.")
-    p.add_argument("--out", help="output folder (default: <data-dir>/report)")
-    p.add_argument("--utility", default="electricity", choices=["electricity"])
+    p = add("supplies", cmd_supplies, "List the supplies (meter points), or label one.")
+    p.set_defaults(action="list")
+    actions = p.add_subparsers(dest="action")
+    actions.add_parser("list", help="list the supplies (default)")
+    label = actions.add_parser("label", help="give a supply a name, shown instead of its code")
+    label.add_argument("supply", help="POD/PDR code or current label")
+    label.add_argument("label", help="new label; empty to remove it")
+
+    p = add("report", cmd_report, "Write the weekly and yearly HTML pages of each supply.")
+    p.add_argument("--out", help="output folder (default: <data-dir>/report); one subfolder per supply")
+    p.add_argument("--utility", choices=UTILITIES, help="only this utility's supplies")
+    p.add_argument("--supply", help="only this supply (POD/PDR code or label)")
 
     p = add("export", cmd_export, "Export data to CSV.")
     p.add_argument("format", choices=["csv"])
     p.add_argument("what", choices=sorted(EXPORTS))
-    p.add_argument("--out", help="output file (default: <what>.csv)")
+    p.add_argument("--out", help="output file (default: <what>.csv); - for standard output")
 
     p = add("dump-text", cmd_dump_text, "Print the text the parsers see in a PDF (contains personal data).")
     p.add_argument("pdf")
