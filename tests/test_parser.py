@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from conftest import GAS_PAGE, PDR, POD, bill_2026, gas_bill, legacy_bill
+from conftest import GAS_PAGE, PDR, POD, bill_2026, gas_bill, gas_bill_2026, legacy_bill
 
 from hera_analyzer.parsing.electricity import ElectricityParser, italian_number
 from hera_analyzer.parsing.gas import GasParser
@@ -40,10 +40,48 @@ def test_2026_layout():
     assert p.total_eur == pytest.approx(145)
 
 
+def test_gas_2026_layout():
+    """Seen on real bills from late 2025: no "Bolletta gas" header, so the electricity
+    parser took them as cost-only electricity bills without a POD."""
+    (p,) = parse_gas(*gas_bill_2026()).periods
+    assert (p.utility, p.layout, p.unit, p.kind) == ("gas", "hera_2026", "Smc", "usage")
+    assert (p.period_start, p.period_end) == (date(2026, 2, 1), date(2026, 2, 28))
+    assert (p.supply_code, p.issue_date) == (PDR, date(2026, 3, 5))
+    assert p.quantity == pytest.approx(17.267138)
+    assert p.values["materia_gas_eur"].value == pytest.approx(11.29)
+    assert p.values["trasporto_e_contatore_eur"].value == pytest.approx(8.76)
+    assert p.values["imposte_e_iva_eur"].value == pytest.approx(4.41)
+    assert p.total_eur == pytest.approx(24.91)
+    assert p.missing == []
+    assert parse(*gas_bill_2026()).periods == []
+
+
+def test_nothing_consumed_means_no_consumption_cost_not_a_missing_one():
+    (p,) = parse_gas(*gas_bill_2026(consumed=False)).periods
+    assert (p.kind, p.quantity) == ("usage", 0)
+    assert p.values["materia_gas_eur"].value == 0
+    assert p.missing == []
+
+
+def test_electricity_2026_pages_are_not_gas():
+    assert parse_gas("Energia elettrica\npag.  1\n" + bill_2026()).periods == []
+    assert len(parse("Energia elettrica\npag.  1\n" + bill_2026()).periods) == 1
+
+
 def test_missing_cost_line_is_none_and_reported():
     (p,) = parse(legacy_bill(oneri=None)).periods
     assert p.values["oneri_di_sistema_eur"].value is None
     assert p.missing == ["oneri_di_sistema_eur"]
+
+
+def test_a_line_left_out_because_it_is_zero_counts_as_zero():
+    """December 2022: system charges were zeroed by law and the bill printed no line for
+    them; the printed lines add up to the total."""
+    (p,) = parse(legacy_bill(oneri=None, totale="131,85")).periods
+    assert p.values["oneri_di_sistema_eur"].value == 0
+    assert p.missing == []
+    (p,) = parse(legacy_bill(oneri=None, materia=None, totale="90,60")).periods  # two lines missing: no guess
+    assert p.missing == ["materia_energia_eur", "oneri_di_sistema_eur"]
 
 
 def test_missing_total_is_reported_first():

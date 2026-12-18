@@ -16,6 +16,13 @@ from hera_analyzer.parsing import ParsedPeriod, ParsedValue, ParseResult
 FLAGS = re.IGNORECASE | re.DOTALL
 
 GAS_HEADER = "Bolletta gas"
+# 2026 layout: one PDF per service, each page of the bill headed by the service and its
+# page number ("Gas" / "pag.  2"), the first one also saying "Servizio fatturato: Gas".
+GAS_2026_RE = r"^\s*Gas\s*\n\s*pag\.\s*\d+|Servizio\s+fatturato:\s*Gas\b"
+
+
+def is_gas_page(page: str) -> bool:
+    return GAS_HEADER in page or re.search(GAS_2026_RE, page) is not None
 
 LEGACY = "legacy"
 LAYOUT_2026 = "hera_2026"
@@ -115,6 +122,18 @@ def split_sections(pages: list[str], is_own_page: Callable[[str], bool]) -> list
     return sections
 
 
+def zero_if_left_out(costs: dict[str, float | None], total_eur: float | None) -> dict[str, float | None]:
+    """A bill leaves out a cost line that is zero (e.g. system charges, zeroed by law at the
+    end of 2022). If exactly one line is missing and the printed ones add up to the total to
+    the cent, the missing one is zero; otherwise it stays missing."""
+    missing = [line for line, amount in costs.items() if amount is None]
+    if total_eur is None or len(missing) != 1:
+        return costs
+    if abs(sum(amount for amount in costs.values() if amount is not None) - total_eur) < 0.005:
+        return {**costs, missing[0]: 0.0}
+    return costs
+
+
 class HeraBillParser:
     """Base of the parsers for one utility's bills. Subclasses give the patterns.
 
@@ -188,6 +207,10 @@ class HeraBillParser:
 
         quantity, extra = self.consumption_values(consumption)
         costs = self.combine_costs(costs, text)
+        if quantity == 0 and costs.get(self.materia_line) is None:
+            # nothing consumed: the bill prints no consumption quota (seen on 2026 gas bills)
+            costs[self.materia_line] = 0.0
+        costs = zero_if_left_out(costs, total_eur)
         values = {**extra, **{line: ParsedValue(amount, "EUR") for line, amount in costs.items()}}
         return ParsedPeriod(quantity=quantity, values=values, **common), None
 

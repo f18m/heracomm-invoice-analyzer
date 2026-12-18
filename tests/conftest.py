@@ -50,6 +50,49 @@ Totale bolletta 145,00 €
 """
 
 
+def gas_bill_2026(start="01.02.2026", end="28.02.2026", pdr=PDR, consumed=True):
+    """A gas bill in the layout used from late 2025: one PDF per service, every page headed
+    "Gas" and its page number, no "Bolletta gas". Its generic text mentions electricity.
+    consumed=False: a summer month, 0 Smc and no "Quota per consumi" line."""
+    smc = "17,267138" if consumed else "0,000000"
+    quota = ("Quota per consumi\n17,267138 Smc\n11,29 €\n0,653843 €/Smc\n"
+             "di cui spesa per la vendita di gas naturale*\n8,29 €\n") if consumed else ""
+    return [f"""Gas
+pag.  1
+Informazioni bolletta
+Servizio fatturato:
+Gas
+Data emissione:
+05.03.2026
+Periodo oggetto di fatturazione:
+dal {start} al {end}
+Consumo totale fatturato del periodo:
+{smc} Smc
+Totale da pagare:
+24,91 €
+Il punto di prelievo dell’energia elettrica (POD) o di riconsegna del gas naturale (PDR)
+""", f"""Gas
+pag.  2
+Punto di riconsegna (PDR):
+{pdr}
+Scontrino dell'energia
+{quota}Quota fissa
+1,000000 mesi
+8,76 €
+Altre partite
+0,45 €
+Accise e IVA
+4,41 €
+Totale bolletta
+24,91 €
+""", f"""Gas
+pag.  3
+Sintesi consumi fatturati
+Consumo fatturato (Standard metri cubi)
+{smc} Smc
+"""]
+
+
 def gas_bill(start="01.01.2025", end="28.02.2025", smc="80", materia="60,00", totale="99,00", pdr=PDR,
              combined=False):
     transport = ("Spesa per il trasporto, la gestione del contatore ed oneri di sistema\n15,00 €" if combined else

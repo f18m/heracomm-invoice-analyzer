@@ -14,6 +14,7 @@ from hera_analyzer.parsing.hera import (  # noqa: F401  (re-exported for callers
     LEGACY,
     HeraBillParser,
     detect_layout,
+    is_gas_page,
     italian_number,
 )
 
@@ -64,7 +65,8 @@ class ElectricityParser(HeraBillParser):
     name = "electricity"
     # 2: sections start at a billing period (no spurious cover section), supply POD,
     #    issue date, cost-only adjustment sections
-    version = 2
+    # 3: leaves 2026-layout gas bills (no "Bolletta gas" header) to the gas parser
+    version = 3
     utility = "electricity"
     unit = "kWh"
     cost_re = COST_RE
@@ -73,7 +75,7 @@ class ElectricityParser(HeraBillParser):
     materia_line = "materia_energia_eur"
 
     def is_own_page(self, page: str) -> bool:
-        return GAS_HEADER not in page
+        return not is_gas_page(page)
 
     def is_own_section(self, text: str) -> bool:
         # a section of another utility not recognised as such (e.g. water) is not ours
