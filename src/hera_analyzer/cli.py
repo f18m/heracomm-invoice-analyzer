@@ -13,7 +13,7 @@ from hera_analyzer.analysis import rebuild_daily_usage
 from hera_analyzer.checks import Finding, run_checks
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import connect
-from hera_analyzer.export import EXPORTS, export_csv
+from hera_analyzer.export import EXPORTS, SOURCES, export_csv, export_pdfs
 from hera_analyzer.importer import RunOutcome, import_paths, reparse
 from hera_analyzer.parsing import extract_pages
 from hera_analyzer.report import write_report
@@ -135,6 +135,11 @@ def cmd_report(args, data: DataDir) -> int:
 
 
 def cmd_export(args, data: DataDir) -> int:
+    if args.format == "pdfs":
+        return _export_pdfs(args, data)
+    if args.what is None:
+        print(f"error: say what to export: {', '.join(sorted(EXPORTS))}", file=sys.stderr)
+        return 2
     conn = connect(data.db_path)
     rebuild_daily_usage(conn)
     if args.out == "-":
@@ -144,6 +149,21 @@ def cmd_export(args, data: DataDir) -> int:
     rows = export_csv(conn, args.what, out)
     print(f"Wrote {rows} row(s) to {out}")
     return 0
+
+
+def _export_pdfs(args, data: DataDir) -> int:
+    if args.what is not None:
+        print("error: `hera export pdfs` takes no table name; use --source to choose the bills", file=sys.stderr)
+        return 2
+    if not args.out or args.out == "-":
+        print("error: `hera export pdfs` needs --out DIR", file=sys.stderr)
+        return 2
+    conn = connect(data.db_path)
+    result = export_pdfs(conn, data.root, Path(args.out), args.source)
+    print(f"Copied {len(result.copied)} PDF(s) to {args.out}; {len(result.unchanged)} already there.")
+    for path in result.missing:
+        print(f"warning: {path} is missing from the archive", file=sys.stderr)
+    return 1 if result.missing else 0
 
 
 def cmd_dump_text(args, data: DataDir) -> int:
@@ -378,10 +398,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--utility", choices=UTILITIES, help="only this utility's supplies")
     p.add_argument("--supply", help="only this supply (POD/PDR code or label)")
 
-    p = add("export", cmd_export, "Export data to CSV.")
-    p.add_argument("format", choices=["csv"])
-    p.add_argument("what", choices=sorted(EXPORTS))
-    p.add_argument("--out", help="output file (default: <what>.csv); - for standard output")
+    p = add("export", cmd_export, "Export data to CSV, or copy the archived PDFs with readable names.")
+    p.add_argument("format", choices=["csv", "pdfs"],
+                   help="csv: one view as a CSV file; pdfs: every archived bill, named like "
+                        "2025-03-10_electricity-gas.pdf (issue date, utilities, supply labels)")
+    p.add_argument("what", nargs="?", choices=sorted(EXPORTS), help="csv only: the view to export")
+    p.add_argument("--out", help="csv: output file (default: <what>.csv), - for standard output; "
+                                 "pdfs: the folder to copy into (needed)")
+    p.add_argument("--source", choices=SOURCES, default="all",
+                   help="pdfs only: all bills (default), those downloaded from the portal, or those imported from files")
 
     p = add("portal", None, "Hera's Servizi Online portal: accounts in <data-dir>/portal.toml, "
                             "else HERA_EMAIL and HERA_PASSWORD.")
