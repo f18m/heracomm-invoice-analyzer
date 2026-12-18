@@ -4,7 +4,12 @@ import argparse
 import pandas as pd
 import json
 import calendar
+import sys
+from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
+
+# I template stanno accanto a questo script, indipendentemente dalla directory corrente
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 def load_data(file_path):
     # Leggi il CSV
@@ -38,7 +43,7 @@ def create_html_page(df, output_file):
 
     # Template HTML da file
     # Crea l'ambiente Jinja2 indicando dove trovare i template
-    env = Environment(loader=FileSystemLoader("templates"))
+    env = Environment(loader=FileSystemLoader(TEMPLATES_DIR))
 
     # Dati da passare al template
     context = {
@@ -86,7 +91,7 @@ def create_yearly_html_page(df, output_file):
         'copertura_percento': yearly['copertura_percento'].round(1).tolist(),
     }
 
-    env = Environment(loader=FileSystemLoader("templates"))
+    env = Environment(loader=FileSystemLoader(TEMPLATES_DIR))
     context = {
         "yearly_json": json.dumps(yearly_data, indent=2)
     }
@@ -139,6 +144,7 @@ def main():
 
     except Exception as e:
         print(f"❌ Errore durante l'elaborazione: {e}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

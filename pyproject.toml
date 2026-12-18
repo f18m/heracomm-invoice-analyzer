@@ -7,7 +7,7 @@ name = "heracomm-invoice-analyzer"
 version = "0.1.0"
 description = "Household electricity bill analyzer for HERAComm PDF invoices"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11,<3.15"
 dependencies = [
     "et_xmlfile==2.0.0",
     "numpy==2.3.3",
@@ -21,6 +21,11 @@ dependencies = [
     "jinja2>=3.1.0",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
 [project.scripts]
 heracomm-step1 = "step1_invoice_analyzer:main"
 heracomm-step2 = "step2_interpolate:main"
@@ -32,3 +37,7 @@ py-modules = [
     "step2_interpolate",
     "step3_create_html_page",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

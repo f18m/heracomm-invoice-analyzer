@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 
 import pandas as pd
-import numpy as np
 from datetime import datetime, timedelta
 import argparse
-import warnings
 import calendar
+import sys
+import traceback
 
 def load_and_process_data(csv_file: str):
     """Carica e processa i dati dal file CSV"""
@@ -26,6 +26,14 @@ def load_and_process_data(csv_file: str):
     df['consumo_giornaliero_kwh'] = df['consumo_totale_kwh'] / df['giorni_periodo']
     df['costo_materia_energia_giornaliero_eur'] = df['materia_energia_eur'] / df['giorni_periodo']
     df['costo_totale_giornaliero_eur'] = df['totale_bolletta_eur'] / df['giorni_periodo']
+
+    # Segnala le bollette con valori non estratti: le settimane che coprono avranno costo vuoto
+    colonne_valori = ['consumo_totale_kwh', 'materia_energia_eur', 'totale_bolletta_eur']
+    incomplete = df[df[colonne_valori].isna().any(axis=1)]
+    for _, b in incomplete.iterrows():
+        mancanti = [c for c in colonne_valori if pd.isna(b[c])]
+        nome = b['file'] if 'file' in df.columns else f"{b['periodo_inizio']:%Y-%m-%d}"
+        print(f"⚠️ Attenzione: valori mancanti {mancanti} nella bolletta {nome}")
     
     # Informazioni sui periodi di fatturazione
     print("\nINFORMAZIONI PERIODI DI FATTURAZIONE")
@@ -71,168 +79,94 @@ def load_and_process_data(csv_file: str):
 
     return df
 
+SETTIMANE_PER_ANNO = 52
+
+
+def build_daily_series(df: pd.DataFrame) -> pd.DataFrame:
+    """Espande ogni bolletta in una riga per giorno, distribuendo uniformemente consumi e costi.
+
+    Dove due bollette coprono gli stessi giorni (es. bolletta di ricalcolo/conguaglio),
+    vince la bolletta piu' recente: quella con data_emissione piu' recente se la colonna
+    esiste, altrimenti quella con periodo_fine piu' recente.
+    """
+    priorita = df['periodo_fine']
+    if 'data_emissione' in df.columns:
+        priorita = pd.to_datetime(df['data_emissione']).fillna(df['periodo_fine'])
+    bollette = df.assign(_priorita=priorita).sort_values(['_priorita', 'periodo_inizio'], kind='stable')
+
+    giornaliero = []
+    for bolletta_id, b in bollette.iterrows():
+        giorni = pd.date_range(b['periodo_inizio'], b['periodo_fine'], freq='D')
+        giornaliero.append(pd.DataFrame({
+            'giorno': giorni,
+            'bolletta_id': bolletta_id,
+            'consumo_kwh': b['consumo_giornaliero_kwh'],
+            'costo_materia_energia_eur': b['costo_materia_energia_giornaliero_eur'],
+            'costo_totale_eur': b['costo_totale_giornaliero_eur'],
+        }))
+
+    daily = pd.concat(giornaliero, ignore_index=True)
+    # le bollette sono ordinate dalla meno alla piu' recente: per ogni giorno tieni l'ultima
+    daily = daily.drop_duplicates('giorno', keep='last').sort_values('giorno').reset_index(drop=True)
+    daily['anno'] = daily['giorno'].dt.year
+    daily['settimana'] = settimana_dell_anno(daily['giorno'])
+    return daily
+
+
+def settimana_dell_anno(giorni: pd.Series) -> pd.Series:
+    """Settimane di 7 giorni contati dal 1 gennaio, cosi' la stessa settimana copre le stesse
+    date in ogni anno. I giorni oltre 52*7 (il 31 dicembre, e il 30 negli anni bisestili)
+    confluiscono nella settimana 52, che quindi dura 8 o 9 giorni."""
+    return ((giorni.dt.dayofyear - 1) // 7 + 1).clip(upper=SETTIMANE_PER_ANNO)
+
+
 def get_week_dates(year: int):
-    """Restituisce le date di inizio e fine per ogni settimana dell'anno"""
+    """Restituisce inizio e fine di ognuna delle 52 settimane dell'anno (vedi settimana_dell_anno)."""
     weeks = []
-    
-    # Trova il primo lunedì dell'anno
-    first_day = datetime(year, 1, 1)
-    days_ahead = 0 - first_day.weekday()  # Lunedì è 0
-    if days_ahead <= 0:
-        days_ahead += 7
-    first_monday = first_day + timedelta(days=days_ahead)
-    
-    # Se il primo gennaio è già un lunedì o è nella prima settimana
-    if first_day.weekday() < 4:  # Se è da lunedì a giovedì
-        first_monday = first_day - timedelta(days=first_day.weekday())
-    
-    current_monday = first_monday
-    week_num = 1
-    
-    while current_monday.year <= year and week_num <= 52:
-        week_end = current_monday + timedelta(days=6)
-        
-        # Assicurati che la settimana non vada oltre l'anno
-        if week_end.year > year:
-            week_end = datetime(year, 12, 31)
-        
-        weeks.append({
-            'settimana': week_num,
-            'inizio': current_monday,
-            'fine': week_end,
-            'centro': current_monday + timedelta(days=3)
-        })
-        
-        current_monday += timedelta(days=7)
-        week_num += 1
-        
-        # Ferma se la nuova settimana inizierebbe nell'anno successivo
-        if current_monday.year > year:
-            break
-    
+    for week_num in range(1, SETTIMANE_PER_ANNO + 1):
+        inizio = datetime(year, 1, 1) + timedelta(days=(week_num - 1) * 7)
+        fine = datetime(year, 12, 31) if week_num == SETTIMANE_PER_ANNO else inizio + timedelta(days=6)
+        weeks.append({'settimana': week_num, 'inizio': inizio, 'fine': fine})
     return weeks
 
-def distribute_uniform_consumption(df, year: int):
-    """Distribuisce uniformemente i consumi dei periodi nelle settimane corrispondenti"""
-    # Filtra i dati per periodi che intersecano l'anno specificato
-    # Include periodi che:
-    # - iniziano nell'anno specificato, oppure
-    # - finiscono nell'anno specificato, oppure
-    # - iniziano prima e finiscono dopo (attraversano tutto l'anno)
-    year_start = datetime(year, 1, 1)
-    year_end = datetime(year, 12, 31)
-    
-    year_data = df[
-        (df['periodo_inizio'] <= year_end) & 
-        (df['periodo_fine'] >= year_start)
-    ].copy()
-    
-    if len(year_data) == 0:
-        return None
-    
-    # Ottieni le settimane per l'anno
-    weeks = get_week_dates(year)
-    
-    # Inizializza i risultati
-    weekly_results = {}
-    for week in weeks:
-        weekly_results[week['settimana']] = {
-            'settimana': week['settimana'],
-            'data_centro': week['centro'],
-            'periodo_inizio': week['inizio'],
-            'periodo_fine': week['fine'],
-            'consumo_totale_settimana_kwh': None,
-            'costo_totale_settimana_eur': None,
-            'costo_materia_energia_settimana_eur': None,
-            'giorni_totali_coperti': 0,
-            'periodi_che_intersecano': []
-        }
-    
-    # Per ogni periodo, distribuisce il consumo nelle settimane che interseca
-    for _, periodo in year_data.iterrows():
-        periodo_start = periodo['periodo_inizio']
-        periodo_end = periodo['periodo_fine']
-        
-        # Limita il periodo all'anno corrente per il calcolo
-        periodo_start_year = max(periodo_start, year_start)
-        periodo_end_year = min(periodo_end, year_end)
-        
-        # Se il periodo non interseca effettivamente l'anno, salta
-        if periodo_start_year > periodo_end_year:
-            continue
-        
-        # Trova tutte le settimane che intersecano questo periodo (limitato all'anno)
-        for week in weeks:
-            week_num = week['settimana']
-            week_start = week['inizio']
-            week_end = week['fine']
-            
-            # Calcola l'intersezione tra periodo (limitato all'anno) e settimana
-            intersection_start = max(periodo_start_year, week_start)
-            intersection_end = min(periodo_end_year, week_end)
-            
-            if intersection_start <= intersection_end:
-                # Calcola i giorni di intersezione
-                giorni_intersezione = (intersection_end - intersection_start).days + 1
-                
-                # Aggiungi il consumo di questi giorni alla settimana
-                consumo_settimana_kwh = periodo['consumo_giornaliero_kwh'] * giorni_intersezione
-                costo_materia_energia_settimana_eur = periodo['costo_materia_energia_giornaliero_eur']* giorni_intersezione
-                costo_totale_settimana_eur = periodo['costo_totale_giornaliero_eur']* giorni_intersezione
 
-                weekly_results[week_num]['periodi_che_intersecano'].append({
-                    'periodo_id': periodo.name,
-                    'periodo_start': periodo_start.strftime('%Y-%m-%d'),
-                    'periodo_end': periodo_end.strftime('%Y-%m-%d'),
-                    'giorni': giorni_intersezione,
-                    'consumo': consumo_settimana_kwh
-                })
-                
-                if giorni_intersezione > weekly_results[week_num]['giorni_totali_coperti']:
-                    # Rimpiazza i dati precedenti con queste ultime letture visto che probabilmente la bolletta
-                    # da cui vengono è una bolletta con ricalcolo di un periodo precedente già fatturato
-                    weekly_results[week_num]['consumo_totale_settimana_kwh'] = consumo_settimana_kwh
-                    weekly_results[week_num]['costo_materia_energia_settimana_eur'] = costo_materia_energia_settimana_eur
-                    weekly_results[week_num]['costo_totale_settimana_eur'] = costo_totale_settimana_eur
-                    weekly_results[week_num]['giorni_totali_coperti'] = giorni_intersezione
+def _somma_o_nan(valori: pd.Series) -> float:
+    """Somma che resta NaN se anche un solo giorno ha un valore mancante,
+    cosi' un costo non estratto non diventa una sottostima silenziosa."""
+    return valori.sum(skipna=False)
 
-    # Calcola i consumi finali per ogni settimana
-    results = []
-    for week_num, data in weekly_results.items():
-        daily_kwh = None
-        if data['giorni_totali_coperti']>0:
-            daily_kwh = data['consumo_totale_settimana_kwh']/data['giorni_totali_coperti']
-        
-        results.append({
-            'anno': year,
-            'settimana': week_num,
-            #'data_centro': data['data_centro'],
-            'periodo_inizio': data['periodo_inizio'],
-            'periodo_fine': data['periodo_fine'],
-            'consumo_giornaliero_kwh': daily_kwh,
-            'consumo_settimanale_kwh': data['consumo_totale_settimana_kwh'],
-            'costo_materia_energia_settimana_eur': data['costo_materia_energia_settimana_eur'],
-            'costo_totale_settimana_eur': data['costo_totale_settimana_eur'],
-            'giorni_coperti': data['giorni_totali_coperti'],
-            'num_periodi': len(data['periodi_che_intersecano'])
-        })
-    
-    return pd.DataFrame(results)
 
-def process_all_years(df: pd.DataFrame):
-    """Processa i dati anno per anno"""
-    
-    # Ottieni gli anni disponibili nei dati
-    years = sorted(df['periodo_inizio'].dt.year.unique())
+def process_all_years(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggrega la serie giornaliera in settimane, per ogni anno coperto dai dati.
+    Ogni giorno coperto da una bolletta finisce in esattamente una settimana."""
+    daily = build_daily_series(df)
 
-    # Crea le tracce per ogni anno
-    results = []
-    for year in years:
-        weekly_data = distribute_uniform_consumption(df, year)
-        if weekly_data is not None:
-            results.append(weekly_data)
-    #return pd.DataFrame(results)
-    return pd.concat(results, ignore_index=True)
+    settimanale = daily.groupby(['anno', 'settimana']).agg(
+        consumo_settimanale_kwh=('consumo_kwh', 'sum'),
+        costo_materia_energia_settimana_eur=('costo_materia_energia_eur', _somma_o_nan),
+        costo_totale_settimana_eur=('costo_totale_eur', _somma_o_nan),
+        giorni_coperti=('giorno', 'count'),
+        num_periodi=('bolletta_id', 'nunique'),
+    )
+
+    griglia = pd.DataFrame([
+        {'anno': year, 'settimana': w['settimana'], 'periodo_inizio': w['inizio'], 'periodo_fine': w['fine']}
+        for year in sorted(daily['anno'].unique())
+        for w in get_week_dates(int(year))
+    ])
+
+    risultato = griglia.merge(settimanale.reset_index(), on=['anno', 'settimana'], how='left')
+    risultato['giorni_coperti'] = risultato['giorni_coperti'].fillna(0).astype(int)
+    risultato['num_periodi'] = risultato['num_periodi'].fillna(0).astype(int)
+    risultato['consumo_giornaliero_kwh'] = risultato['consumo_settimanale_kwh'] / risultato['giorni_coperti'].where(risultato['giorni_coperti'] > 0)
+
+    return risultato[[
+        'anno', 'settimana', 'periodo_inizio', 'periodo_fine',
+        'consumo_giornaliero_kwh', 'consumo_settimanale_kwh',
+        'costo_materia_energia_settimana_eur', 'costo_totale_settimana_eur',
+        'giorni_coperti', 'num_periodi',
+    ]]
+
 
 def generate_summary(interp_df: pd.DataFrame):
 
@@ -307,10 +241,10 @@ def main():
         
         print("\nProcessamento dati...")
         print("\nModalità: DISTRIBUZIONE UNIFORME")
-        print("- I consumi vengono distribuiti uniformemente all'interno di ogni periodo")
-        print("- Le settimane che intersecano più periodi sommano i contributi proporzionali")
-        print("- I periodi che attraversano più anni vengono divisi correttamente")
-        print("- Le settimane senza dati usano la media delle settimane vicine")
+        print("- I consumi vengono distribuiti uniformemente sui giorni di ogni periodo")
+        print("- Dove due bollette coprono gli stessi giorni vale la più recente")
+        print("- Ogni giorno coperto finisce in una sola settimana (52 per anno, la 52a dura 8-9 giorni)")
+        print("- Le settimane senza dati restano vuote")
         interp_df = process_all_years(df)
         
         # save to disk as CSV the dataframe
@@ -326,12 +260,12 @@ def main():
         
     except FileNotFoundError:
         print(f"ERRORE: File '{csv_file}' non trovato.")
-        print("Assicurati che il file CSV sia nella directory corrente.")
-        print("Usa l'opzione -f per specificare un percorso diverso.")
+        print("Usa l'opzione -i per specificare un percorso diverso.")
+        sys.exit(1)
     except Exception as e:
         print(f"ERRORE durante l'esecuzione: {e}")
-        import traceback
         traceback.print_exc()
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

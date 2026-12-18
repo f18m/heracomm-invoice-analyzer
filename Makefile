@@ -1,48 +1,44 @@
-PYTHON ?= python3
-VENV   ?= .venv
-VENV_BIN := $(VENV)/bin
+UV     ?= uv
 FOLDER ?= bills/francesco
 
 .DEFAULT_GOAL := help
 
-.PHONY: help venv install run step1 step2 step3 check clean clean-venv
+.PHONY: help venv install run step1 step2 step3 test check clean clean-venv
 
 help:
-	@echo "Targets:"
-	@echo "  venv        create the virtualenv in $(VENV) and install the project (editable)"
+	@echo "Targets (need uv: https://docs.astral.sh/uv/):"
+	@echo "  venv        create .venv with the pinned Python and locked dependencies (uv sync)"
 	@echo "  run         run the full pipeline (step1+2+3) on FOLDER (default: $(FOLDER))"
 	@echo "  step1|2|3   run a single step on FOLDER"
+	@echo "  test        run the test suite"
 	@echo "  check       run 'pip check' inside the virtualenv"
 	@echo "  clean       remove debug files"
 	@echo "  clean-venv  remove the virtualenv"
 	@echo "Example: make run FOLDER=bills/maurizio"
 
-$(VENV_BIN)/activate: pyproject.toml requirements.txt
-	$(PYTHON) -m venv $(VENV)
-	$(VENV_BIN)/python -m pip install --upgrade pip
-	$(VENV_BIN)/python -m pip install -e .
-	@touch $@
-
-venv install: $(VENV_BIN)/activate
-	@echo "Virtualenv ready. Activate it with: source $(VENV_BIN)/activate"
+venv install:
+	$(UV) sync --locked
 
 run: venv
-	PATH="$(abspath $(VENV_BIN)):$$PATH" ./full_analysis.sh $(FOLDER)
+	$(UV) run --locked ./full_analysis.sh $(FOLDER)
 
 step1: venv
-	$(VENV_BIN)/python step1_invoice_analyzer.py $(FOLDER) --output-csv $(FOLDER)/bollette_hera_riepilogo.csv
+	$(UV) run --locked python step1_invoice_analyzer.py $(FOLDER) --output-csv $(FOLDER)/bollette_hera_riepilogo.csv
 
 step2: venv
-	$(VENV_BIN)/python step2_interpolate.py --input $(FOLDER)/bollette_hera_riepilogo.csv --output-csv $(FOLDER)/bollette_hera_riepilogo_processato.csv
+	$(UV) run --locked python step2_interpolate.py --input $(FOLDER)/bollette_hera_riepilogo.csv --output-csv $(FOLDER)/bollette_hera_riepilogo_processato.csv
 
 step3: venv
-	$(VENV_BIN)/python step3_create_html_page.py --input $(FOLDER)/bollette_hera_riepilogo_processato.csv --output-html $(FOLDER)/bollette_hera_riepilogo_interattivo.html
+	$(UV) run --locked python step3_create_html_page.py --input $(FOLDER)/bollette_hera_riepilogo_processato.csv --output-html $(FOLDER)/bollette_hera_riepilogo_interattivo.html --output-yearly-html $(FOLDER)/bollette_hera_riepilogo_annuale.html
+
+test: venv
+	$(UV) run --locked pytest
 
 check: venv
-	$(VENV_BIN)/python -m pip check
+	$(UV) pip check
 
 clean:
-	rm -f electricity/*_debug_?.txt
+	rm -f $(FOLDER)/*_debug_*.txt
 
 clean-venv:
-	rm -rf $(VENV)
+	rm -rf .venv
