@@ -151,6 +151,9 @@ class Bill:
     document_available: bool | None = None
     reversion_state: str | None = None
     service_lines: tuple[BillService, ...] = ()
+    # The supply contracts the bundle bills. The bill list leaves podOrPdr empty; the
+    # contract list (PortalClient.contracts) gives each contract's POD/PDR.
+    contract_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_api(cls, item: dict) -> "Bill":
@@ -181,6 +184,9 @@ class Bill:
             document_available=available if isinstance(available, bool) else None,
             reversion_state=_text(item.get("billReversionState")),
             service_lines=lines,
+            contract_ids=tuple(sorted({str(c) for c in [item.get("contractId")] + [
+                x.get("contractId") for x in item.get("contractServiceTypeList") or [] if isinstance(x, dict)]
+                if c not in (None, "")})),
         )
 
     @property
@@ -194,6 +200,16 @@ class Bill:
             return set(self.utilities)
         return {SERVICE_UTILITY[line.type] for line in self.service_lines
                 if line.reverser_bill_id and line.type in SERVICE_UTILITY}
+
+
+def contract_codes(contracts: list[dict]) -> dict[str, str]:
+    """contract id -> its POD/PDR, from PortalClient.contracts."""
+    codes = {}
+    for c in contracts:
+        code = c.get("pod") or (c.get("activationTracking") or {}).get("podPdr")
+        if c.get("id") not in (None, "") and code:
+            codes[str(c["id"])] = str(code).strip()
+    return codes
 
 
 def _text(value) -> str | None:
@@ -349,6 +365,13 @@ class PortalClient:
     def profiles(self) -> list[dict]:
         data = self._json("profiles", self._call("profiles", "GET", "mw/v1/profile/list"))
         return [p for p in data.get("list") or [] if isinstance(p, dict)]
+
+    def contracts(self, profile_id: str) -> list[dict]:
+        """The supply contracts of a customer profile: id, serviceType, status, pod (its
+        POD or PDR), address. Personal data: never print it."""
+        path = f"mw/v1/profile/{urllib.parse.quote(str(profile_id), safe='')}/contract/list"
+        data = self._json("contracts", self._call("contracts", "GET", path))
+        return [c for c in data.get("list") or [] if isinstance(c, dict)]
 
     def bills(self, profile_id: str, since: date | None = None) -> tuple[list[Bill], dict]:
         """The bills of one customer profile, as the portal's bill page asks for them,

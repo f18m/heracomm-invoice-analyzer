@@ -5,7 +5,9 @@ the portal lists:
 
 - out_of_scope: it bills only services this program does not read (waste/TARI, other);
 - matched: it is already imported, from a file or an earlier sync. A bundle is matched to
-  an imported document with one of its POD/PDR codes and an issue date within MATCH_DAYS;
+  an imported document with one of its POD/PDR codes and an issue date within MATCH_DAYS.
+  The bill list gives no codes (podOrPdr is empty): they come from the profile's contract
+  list, through the contracts each bundle names;
 - downloaded: its PDF is fetched and imported like a file;
 - unavailable / failed: the portal offers no PDF, or the download failed (tried again at
   the next sync).
@@ -21,14 +23,14 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from hera_analyzer.config import DataDir
 from hera_analyzer.importer import RunOutcome, import_file
-from hera_analyzer.portal import SERVICE_UTILITY, Account, Bill, PortalClient, PortalError
+from hera_analyzer.portal import SERVICE_UTILITY, Account, Bill, PortalClient, PortalError, contract_codes
 
 # A portal bill and an imported document are the same bill if they share a supply code and
 # their issue dates are this close. The PDF's "Data emissione" and the portal's emission
@@ -94,7 +96,7 @@ def no_match_reason(bill: Bill, imported: list[tuple[int, str, date]]) -> str:
         return "the portal gives no issue date"
     codes = {normalize_code(c) for c in bill.supply_codes}
     if not codes:
-        return "the portal lists no POD/PDR for it"
+        return "the portal lists no POD/PDR for it or its contracts"
     same_supply = [abs((issued - bill.issued).days) for _, code, issued in imported if code in codes]
     if not same_supply:
         local = sorted({code_shape(code) for _, code, _ in imported})
@@ -190,7 +192,11 @@ def sync_account(conn: sqlite3.Connection, data: DataDir, client: PortalClient, 
     for profile in profiles:
         profile_id = str(profile.get("id", ""))
         bills, _ = client.bills(profile_id)
+        codes_by_contract = contract_codes(client.contracts(profile_id))
         for bill in bills:
+            if not bill.supply_codes:
+                bill = replace(bill, supply_codes=tuple(sorted(
+                    {codes_by_contract[c] for c in bill.contract_ids if c in codes_by_contract})))
             report.listed += 1
             if bill.issued:
                 report.first_issued = min(filter(None, [report.first_issued, bill.issued]))
