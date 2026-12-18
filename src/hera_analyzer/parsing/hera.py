@@ -5,13 +5,16 @@ covering one billed period of one supply. Each bill starts on a page that carrie
 billing period; the pages before the first one (cover letter, account summary) belong to
 no bill.
 """
+
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime
 
-from hera_analyzer.parsing import ParsedPeriod, ParsedValue, ParseResult
+from hera_analyzer.models import PeriodKind
+from hera_analyzer.parsing import BillParser, ParsedPeriod, ParsedValue, ParseResult
 
 FLAGS = re.IGNORECASE | re.DOTALL
 
@@ -22,7 +25,16 @@ GAS_2026_RE = r"^\s*Gas\s*\n\s*pag\.\s*\d+|Servizio\s+fatturato:\s*Gas\b"
 
 
 def is_gas_page(page: str) -> bool:
+    """Tell whether a page belongs to a gas bill.
+
+    Args:
+        page: The page's text.
+
+    Returns:
+        True for a page headed "Bolletta gas" (legacy) or "Gas / pag. N" (2026).
+    """
     return GAS_HEADER in page or re.search(GAS_2026_RE, page) is not None
+
 
 LEGACY = "legacy"
 LAYOUT_2026 = "hera_2026"
@@ -43,7 +55,14 @@ ISSUE_DATE_RE = [
 
 
 def italian_number(text: str) -> float | None:
-    """'1.234,56' -> 1234.56; None if it is not a number."""
+    """Convert an Italian-formatted number to a float.
+
+    Args:
+        text: The number as printed on a bill, e.g. "1.234,56".
+
+    Returns:
+        The value (1234.56), or None if the text is not a number.
+    """
     try:
         return float(text.replace(".", "").replace(",", "."))
     except ValueError:
@@ -51,15 +70,30 @@ def italian_number(text: str) -> float | None:
 
 
 def italian_date(text: str) -> date | None:
-    """'31.12.2025' -> date(2025, 12, 31); None if it is not a valid date."""
+    """Convert a date printed on a bill.
+
+    Args:
+        text: The date, e.g. "31.12.2025".
+
+    Returns:
+        The date, or None if the text is not a valid date.
+    """
     try:
         return datetime.strptime(text, "%d.%m.%Y").date()
     except ValueError:
         return None
 
 
-def search(patterns: list[str], text: str) -> re.Match | None:
-    """First match of the first pattern that matches."""
+def search(patterns: list[str], text: str) -> re.Match[str] | None:
+    """Search the text with each pattern in turn.
+
+    Args:
+        patterns: Regular expressions, tried in order (case-insensitive, dot matches newline).
+        text: The text to search.
+
+    Returns:
+        The match of the first pattern that matches, or None.
+    """
     for pattern in patterns:
         match = re.search(pattern, text, FLAGS)
         if match:
@@ -68,22 +102,32 @@ def search(patterns: list[str], text: str) -> re.Match | None:
 
 
 def has_period(text: str) -> bool:
+    """Tell whether the text carries a billing period, in any known layout."""
     return search(list(PERIOD_RE.values()), text) is not None
 
 
 def detect_layout(text: str) -> str:
+    """Return the layout of a bill section: LAYOUT_2026 or LEGACY."""
     if re.search(r"Periodo\s+oggetto\s+di\s+fatturazione", text, re.IGNORECASE):
         return LAYOUT_2026
     return LEGACY
 
 
 def layouts_from(preferred: str) -> list[str]:
-    """The detected layout first, then the others as fallback."""
+    """Return the layouts to try: the detected one first, then the others as fallback."""
     return [preferred] + [layout for layout in PERIOD_RE if layout != preferred]
 
 
 def billing_period(text: str, layouts: list[str]) -> tuple[tuple[date, date] | None, str | None]:
-    """The section's billing period, or a problem description."""
+    """Read a section's billing period.
+
+    Args:
+        text: The section's text.
+        layouts: The layouts whose period line to look for, in order.
+
+    Returns:
+        The first and last day billed, or None and a description of the problem.
+    """
     match = search([PERIOD_RE[name] for name in layouts], text)
     if not match:
         return None, "billing period not found"
@@ -96,6 +140,7 @@ def billing_period(text: str, layouts: list[str]) -> tuple[tuple[date, date] | N
 
 
 def issue_date(text: str) -> date | None:
+    """Return the bill's issue date ("Data emissione", or the e-invoice footer's), if printed."""
     match = search(ISSUE_DATE_RE, text)
     return italian_date(match.group(1)) if match else None
 
@@ -103,8 +148,15 @@ def issue_date(text: str) -> date | None:
 def split_sections(pages: list[str], is_own_page: Callable[[str], bool]) -> list[str]:
     """Group a parser's pages into sections, one per billed period.
 
-    Only pages for which is_own_page is true are considered. Each such page that carries a
-    billing period starts a new section; pages before the first one are not part of any.
+    Each own page that carries a billing period starts a new section; pages before the first
+    one (cover letter, account summary) are not part of any.
+
+    Args:
+        pages: The text of each page.
+        is_own_page: Tells the pages of the parser's utility.
+
+    Returns:
+        The text of each section.
     """
     sections: list[str] = []
     current: str | None = None
@@ -123,9 +175,19 @@ def split_sections(pages: list[str], is_own_page: Callable[[str], bool]) -> list
 
 
 def zero_if_left_out(costs: dict[str, float | None], total_eur: float | None) -> dict[str, float | None]:
-    """A bill leaves out a cost line that is zero (e.g. system charges, zeroed by law at the
-    end of 2022). If exactly one line is missing and the printed ones add up to the total to
-    the cent, the missing one is zero; otherwise it stays missing."""
+    """Set to zero the one cost line a bill left out because it was zero.
+
+    Bills leave out a cost line that is zero (e.g. system charges, zeroed by law at the end
+    of 2022). If exactly one line is missing and the printed ones add up to the total to the
+    cent, the missing one is zero; otherwise it stays missing.
+
+    Args:
+        costs: Cost lines by name; None for a line not found.
+        total_eur: The bill's total.
+
+    Returns:
+        The cost lines, with the missing one set to 0.0 when the total proves it.
+    """
     missing = [line for line, amount in costs.items() if amount is None]
     if total_eur is None or len(missing) != 1:
         return costs
@@ -134,7 +196,7 @@ def zero_if_left_out(costs: dict[str, float | None], total_eur: float | None) ->
     return costs
 
 
-class HeraBillParser:
+class HeraBillParser(BillParser):
     """Base of the parsers for one utility's bills. Subclasses give the patterns.
 
     A section with a billing period and a total but neither consumption nor the "materia"
@@ -143,10 +205,6 @@ class HeraBillParser:
     bill the parser failed to read, and is reported as a problem.
     """
 
-    name: str
-    version: int
-    utility: str
-    unit: str
     # cost lines per layout, named after the bill; "totale" becomes the period's total_eur
     cost_re: dict[str, dict[str, str]]
     # consumption per layout; see consumption_values for the groups
@@ -157,29 +215,47 @@ class HeraBillParser:
     materia_line: str
 
     def is_own_page(self, page: str) -> bool:
+        """Tell whether a page belongs to this parser's utility."""
         raise NotImplementedError
 
     def is_own_section(self, text: str) -> bool:
+        """Tell whether a section is a bill of this parser's utility (default: all are)."""
         return True
 
-    def consumption_values(self, match: re.Match) -> tuple[float | None, dict]:
-        """Total consumption and any other values (ParsedValue by name) from a consumption match."""
+    def consumption_values(self, match: re.Match[str]) -> tuple[float | None, dict[str, ParsedValue]]:
+        """Read the consumption from a match of one of `consumption_re`.
+
+        Args:
+            match: The match; group 1 is the total consumption.
+
+        Returns:
+            The total consumption, and any other values by name.
+        """
         return italian_number(match.group(1)), {}
 
     def parse_pages(self, pages: list[str]) -> ParseResult:
+        """Read every section of the parser's utility; see BillParser.parse_pages."""
         result = ParseResult()
         document_issue_date = issue_date("".join(pages))
         sections = [s for s in split_sections(pages, self.is_own_page) if self.is_own_section(s)]
         for index, section in enumerate(sections, start=1):
             period, problem = self.parse_section(section)
             if period:
-                period.issue_date = period.issue_date or document_issue_date
-                result.periods.append(period)
+                result.periods.append(replace(period, issue_date=period.issue_date or document_issue_date))
             elif problem:
                 result.problems.append(f"section {index}: {problem}")
         return result
 
     def parse_section(self, text: str) -> tuple[ParsedPeriod | None, str | None]:
+        """Read one billed period.
+
+        Args:
+            text: The section's text.
+
+        Returns:
+            The period, or None and a description of the problem (None as well when the
+            section is not worth reporting).
+        """
         layout = detect_layout(text)
         layouts = layouts_from(layout)
         dates, problem = billing_period(text, layouts)
@@ -190,9 +266,6 @@ class HeraBillParser:
         costs = {line: self._cost(text, line, layouts) for line in self.cost_re[layout]}
         total_eur = costs.pop("totale")
         supply = search(self.supply_re, text)
-        common = dict(utility=self.utility, layout=layout, period_start=start, period_end=end, unit=self.unit,
-                      total_eur=total_eur, issue_date=issue_date(text),
-                      supply_code=supply.group(1) if supply else None)
 
         consumption = None
         for name in layouts:
@@ -201,7 +274,7 @@ class HeraBillParser:
                 break
         if not consumption:
             if costs.get(self.materia_line) is None and total_eur is not None:
-                return ParsedPeriod(kind="adjustment", quantity=None, **common), None
+                return self._period(text, layout, start, end, total_eur, supply, None, PeriodKind.ADJUSTMENT), None
             # without consumption the period is useless for analysis
             return None, f"consumption not found for period {start} - {end}"
 
@@ -212,11 +285,48 @@ class HeraBillParser:
             costs[self.materia_line] = 0.0
         costs = zero_if_left_out(costs, total_eur)
         values = {**extra, **{line: ParsedValue(amount, "EUR") for line, amount in costs.items()}}
-        return ParsedPeriod(quantity=quantity, values=values, **common), None
+        return self._period(text, layout, start, end, total_eur, supply, quantity, PeriodKind.USAGE, values), None
+
+    def _period(
+        self,
+        text: str,
+        layout: str,
+        start: date,
+        end: date,
+        total_eur: float | None,
+        supply: re.Match[str] | None,
+        quantity: float | None,
+        kind: PeriodKind,
+        values: dict[str, ParsedValue] | None = None,
+    ) -> ParsedPeriod:
+        """Build a period of this parser's utility from what parse_section read."""
+        return ParsedPeriod(
+            utility=self.utility,
+            layout=layout,
+            period_start=start,
+            period_end=end,
+            quantity=quantity,
+            unit=self.unit,
+            total_eur=total_eur,
+            issue_date=issue_date(text),
+            supply_code=supply.group(1) if supply else None,
+            kind=kind,
+            values=values or {},
+        )
 
     def combine_costs(self, costs: dict[str, float | None], text: str) -> dict[str, float | None]:
-        """Bills until 2022 print transport and system charges as one line: keep that line
-        as trasporto_e_oneri_eur instead of reporting the two separate lines as missing."""
+        """Keep a combined transport-and-system-charges line as one cost.
+
+        Bills until 2022 print transport and system charges as one line: keep it as
+        trasporto_e_oneri_eur instead of reporting the two separate lines as missing.
+
+        Args:
+            costs: Cost lines by name; None for a line not found.
+            text: The section's text.
+
+        Returns:
+            The cost lines.
+        """
         match = re.search(TRASPORTO_E_ONERI_RE, text, FLAGS)
         if not match:
             return costs
@@ -226,6 +336,7 @@ class HeraBillParser:
         return costs
 
     def _cost(self, text: str, line: str, layouts: list[str]) -> float | None:
+        """Return the amount of one cost line, trying each layout's pattern in turn."""
         for name in layouts:
             pattern = self.cost_re.get(name, {}).get(line)
             match = re.search(pattern, text, FLAGS) if pattern else None

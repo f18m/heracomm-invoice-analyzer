@@ -1,4 +1,5 @@
 """The portal client, against a fake transport. All data here is made up."""
+
 import json
 import urllib.error
 from datetime import date
@@ -13,23 +14,37 @@ PASSWORD = "not-a-real-password"
 TOKEN = "fake-access-token"
 PDF = b"%PDF-1.7\n fake bill\n%%EOF\n"
 
-PROFILES = {"list": [
-    {"id": "P-1", "csn": "000111", "type": "PERSON", "fiscalCode": "XXXYYY00A00Z000A", "isDefault": True},
-    {"id": "P-2", "csn": "000222", "type": "PERSON", "fiscalCode": "XXXYYY00A00Z000A", "isDefault": False},
-]}
+PROFILES = {
+    "list": [
+        {"id": "P-1", "csn": "000111", "type": "PERSON", "fiscalCode": "XXXYYY00A00Z000A", "isDefault": True},
+        {"id": "P-2", "csn": "000222", "type": "PERSON", "fiscalCode": "XXXYYY00A00Z000A", "isDefault": False},
+    ]
+}
 BILLS = {
-    "P-1": {"report": {"status": "PAID"}, "list": [
-        {"billIdRefs": "B-10,B-11", "emissionDate": 1767222000000, "amount": 120.5,  # 2026-01-01 00:00 in Italy
-         "supplyAddress": "Via Finta 1", "companyServices": [{"type": "ELECTRICITY", "amount": 70.5},
-                                                              {"type": "GAS", "amount": 50}]},
-        {"billIdRefs": "B-12", "emissionDate": "2026-03-02T00:00:00.000Z", "amount": 99,
-         "companyServices": [{"type": "ELECTRICITY", "amount": 99}]},
-    ]},
+    "P-1": {
+        "report": {"status": "PAID"},
+        "list": [
+            {
+                "billIdRefs": "B-10,B-11",
+                "emissionDate": 1767222000000,
+                "amount": 120.5,  # 2026-01-01 00:00 in Italy
+                "supplyAddress": "Via Finta 1",
+                "companyServices": [{"type": "ELECTRICITY", "amount": 70.5}, {"type": "GAS", "amount": 50}],
+            },
+            {
+                "billIdRefs": "B-12",
+                "emissionDate": "2026-03-02T00:00:00.000Z",
+                "amount": 99,
+                "companyServices": [{"type": "ELECTRICITY", "amount": 99}],
+            },
+        ],
+    },
     "P-2": {"report": None, "list": []},
 }
 
 
 def reply(status, payload=None, headers=None, raw=None):
+    """Return a portal response with a JSON (or raw) body."""
     body = raw if raw is not None else (b"" if payload is None else json.dumps(payload).encode())
     return portal.Response(status, {"content-type": "application/json", **(headers or {})}, body)
 
@@ -38,11 +53,13 @@ class FakePortal:
     """Answers like the portal API; records every request."""
 
     def __init__(self, login=None, overrides=None):
+        """Answer logins with this reply, and these paths with their replies."""
         self.calls = []
         self.login_reply = login or reply(200, {"access_token": TOKEN, "refresh_token": "r", "expires_in": 3600})
         self.overrides = overrides or {}
 
     def __call__(self, method, url, headers, body):
+        """Record the request and answer it like the portal; see portal.Transport."""
         self.calls.append((method, url, headers, body))
         path = url.removeprefix(portal.API_BASE).split("?")[0]
         if path in self.overrides:
@@ -59,18 +76,26 @@ class FakePortal:
             if path == f"mw/v1/profile/{profile_id}/bill/list":
                 return reply(200, bills)
             if path.startswith(f"mw/v1/profile/{profile_id}/bill/export/pdf/"):
-                return reply(200, raw=PDF, headers={"content-type": "application/pdf",
-                                                    "content-disposition": "attachment; filename*=UTF-8''bolletta%20marzo.pdf"})
+                return reply(
+                    200,
+                    raw=PDF,
+                    headers={
+                        "content-type": "application/pdf",
+                        "content-disposition": "attachment; filename*=UTF-8''bolletta%20marzo.pdf",
+                    },
+                )
         return reply(404, {"message": "not found"})
 
 
 def logged_in(fake=None):
+    """Return a client signed in to a fake portal."""
     client = portal.PortalClient(fake or FakePortal())
     client.login(portal.Credentials(EMAIL, PASSWORD))
     return client
 
 
 def test_login_sends_what_the_web_app_sends_and_keeps_the_token():
+    """Login sends what the web app sends and keeps the token."""
     fake = FakePortal()
     client = logged_in(fake)
     method, url, headers, body = fake.calls[0]
@@ -85,34 +110,44 @@ def test_login_sends_what_the_web_app_sends_and_keeps_the_token():
     assert fake.calls[1][2]["Authorization"] == f"Bearer {TOKEN}"
 
 
-@pytest.mark.parametrize("payload, expected", [
-    ({"user_status": "WAITING_CONFIRMED"}, "registration is not confirmed"),
-    ({"user_status": "USERNAME_CHANGE_PENDING"}, "e-mail change is pending"),
-    ({"code": 401}, "e-mail or password not accepted"),
-    (None, "e-mail or password not accepted"),
-    (["unexpected"], "e-mail or password not accepted"),
-])
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        ({"user_status": "WAITING_CONFIRMED"}, "registration is not confirmed"),
+        ({"user_status": "USERNAME_CHANGE_PENDING"}, "e-mail change is pending"),
+        ({"code": 401}, "e-mail or password not accepted"),
+        (None, "e-mail or password not accepted"),
+        (["unexpected"], "e-mail or password not accepted"),
+    ],
+)
 def test_refused_login_says_why(payload, expected):
+    """Refused login says why."""
     client = portal.PortalClient(FakePortal(login=reply(401, payload)))
-    with pytest.raises(portal.LoginRejected, match=expected):
+    with pytest.raises(portal.LoginRejectedError, match=expected):
         client.login(portal.Credentials(EMAIL, PASSWORD))
     assert client.access_token is None
 
 
 def test_login_answer_without_token_is_an_error():
+    """Login answer without token is an error."""
     client = portal.PortalClient(FakePortal(login=reply(200, {"status": "OK"})))
     with pytest.raises(portal.PortalError, match="no access token"):
         client.login(portal.Credentials(EMAIL, PASSWORD))
 
 
 def test_unreachable_portal_names_the_host():
+    """Unreachable portal names the host."""
+
     def offline(method, url, headers, body):
+        """Fail like a portal that cannot be reached."""
         raise urllib.error.URLError("no route to host")
+
     with pytest.raises(portal.PortalError, match=r"login: cannot reach myhera\.gruppohera\.it"):
         portal.PortalClient(offline).login(portal.Credentials(EMAIL, PASSWORD))
 
 
 def test_failing_step_is_named_with_the_portal_message():
+    """Failing step is named with the portal message."""
     fake = FakePortal(overrides={"mw/v1/profile/list": reply(503, {"message": "servizio non disponibile"})})
     with pytest.raises(portal.PortalError, match=r"profiles: HTTP 503 \(servizio non disponibile\)") as err:
         logged_in(fake).profiles()
@@ -120,18 +155,21 @@ def test_failing_step_is_named_with_the_portal_message():
 
 
 def test_html_instead_of_json_is_reported():
+    """HTML instead of JSON is reported."""
     fake = FakePortal(overrides={"mw/v1/profile/list": reply(200, raw=b"<html>maintenance</html>")})
     with pytest.raises(portal.PortalError, match="not JSON"):
         logged_in(fake).profiles()
 
 
 def test_answer_of_the_wrong_shape_is_reported():
+    """Answer of the wrong shape is reported."""
     fake = FakePortal(overrides={"mw/v1/profile/list": reply(200, [{"id": "P-1"}])})
     with pytest.raises(portal.PortalError, match="profiles: the answer is not a JSON object"):
         logged_in(fake).profiles()
 
 
 def test_bill_list_is_read_with_both_date_formats():
+    """Read the bill list with dates as epoch milliseconds or ISO strings."""
     client = logged_in()
     bills, raw = client.bills("P-1")
     assert [b.ids for b in bills] == ["B-10,B-11", "B-12"]
@@ -141,6 +179,7 @@ def test_bill_list_is_read_with_both_date_formats():
 
 
 def test_bill_list_query_matches_the_web_app():
+    """Bill list query matches the web app."""
     fake = FakePortal()
     logged_in(fake).bills("P-1", since=date(2020, 1, 1))
     url = fake.calls[-1][1]
@@ -149,6 +188,7 @@ def test_bill_list_query_matches_the_web_app():
 
 
 def test_bill_pdf_is_downloaded_with_the_portal_file_name():
+    """Bill PDF is downloaded with the portal file name."""
     client = logged_in()
     bills, _ = client.bills("P-1")
     content, name = client.bill_pdf("P-1", bills[0])
@@ -156,6 +196,7 @@ def test_bill_pdf_is_downloaded_with_the_portal_file_name():
 
 
 def test_bill_pdf_that_is_not_a_pdf_is_refused():
+    """Bill PDF that is not a PDF is refused."""
     fake = FakePortal(overrides={"mw/v1/profile/P-1/bill/export/pdf/B-12": reply(200, {"message": "ok"})})
     client = logged_in(fake)
     bills, _ = client.bills("P-1")
@@ -164,23 +205,28 @@ def test_bill_pdf_that_is_not_a_pdf_is_refused():
 
 
 def test_credentials_from_environment_file_or_prompt(tmp_path):
-    assert portal.credentials_from_env({"HERA_EMAIL": EMAIL, "HERA_PASSWORD": PASSWORD}) == portal.Credentials(EMAIL, PASSWORD)
+    """Read credentials from the environment, a password file or prompts."""
+    assert portal.Credentials.from_env({"HERA_EMAIL": EMAIL, "HERA_PASSWORD": PASSWORD}) == portal.Credentials(
+        EMAIL, PASSWORD
+    )
     secret = tmp_path / "pw"
     secret.write_text(PASSWORD + "\n")
-    assert portal.credentials_from_env({"HERA_EMAIL": EMAIL, "HERA_PASSWORD_FILE": str(secret)}).password == PASSWORD
-    asked = portal.credentials_from_env({}, prompt=lambda _: EMAIL, prompt_secret=lambda _: PASSWORD)
+    assert portal.Credentials.from_env({"HERA_EMAIL": EMAIL, "HERA_PASSWORD_FILE": str(secret)}).password == PASSWORD
+    asked = portal.Credentials.from_env({}, prompt=lambda _: EMAIL, prompt_secret=lambda _: PASSWORD)
     assert asked == portal.Credentials(EMAIL, PASSWORD)
     with pytest.raises(ValueError, match="HERA_EMAIL"):
-        portal.credentials_from_env({"HERA_EMAIL": EMAIL})
+        portal.Credentials.from_env({"HERA_EMAIL": EMAIL})
     assert PASSWORD not in repr(asked)
 
 
 # --- hera portal login-check -------------------------------------------------------
 
+
 @pytest.fixture
 def portal_env(monkeypatch):
+    """Point `hera` at a fake portal and the test account; return the fake."""
     fake = FakePortal()
-    monkeypatch.setattr(portal, "urllib_transport", fake)
+    monkeypatch.setattr(portal.UrllibTransport, "__call__", staticmethod(fake))
     monkeypatch.setenv("HERA_EMAIL", EMAIL)
     monkeypatch.setenv("HERA_PASSWORD", PASSWORD)
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
@@ -188,6 +234,7 @@ def portal_env(monkeypatch):
 
 
 def test_login_check_prints_counts_and_no_personal_data(portal_env, tmp_path, capsys):
+    """Login check prints counts and no personal data."""
     assert main(["--data-dir", str(tmp_path / "data"), "portal", "login-check", "--fields"]) == 0
     out = capsys.readouterr().out
     assert "as s***@example.com" in out
@@ -203,6 +250,7 @@ def test_login_check_prints_counts_and_no_personal_data(portal_env, tmp_path, ca
 
 
 def test_login_check_downloads_the_newest_pdf(portal_env, tmp_path, capsys):
+    """Login check downloads the newest PDF."""
     assert main(["portal", "login-check", "--pdf", str(tmp_path / "pdf")]) == 0
     assert (tmp_path / "pdf" / "hera_2026-03-02.pdf").read_bytes() == PDF
     assert portal_env.calls[-1][1].endswith("/bill/export/pdf/B-12")
@@ -210,6 +258,7 @@ def test_login_check_downloads_the_newest_pdf(portal_env, tmp_path, capsys):
 
 
 def test_login_check_exit_codes(portal_env, monkeypatch, capsys):
+    """Exit with 3 when a login is refused and 4 when the portal fails."""
     portal_env.login_reply = reply(401, {"user_status": "WAITING_CONFIRMED"})
     assert main(["portal", "login-check"]) == 3
     assert "FAILED  login: the registration is not confirmed" in capsys.readouterr().err
