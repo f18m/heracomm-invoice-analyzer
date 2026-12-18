@@ -1,14 +1,14 @@
 import zipfile
 
-from conftest import GAS_PAGE, legacy_bill, make_pdf
+from conftest import GAS_PAGE, PDR, POD, legacy_bill, make_pdf
 
 from hera_analyzer.importer import import_paths, reparse, sha256_of
 from hera_analyzer.parsing.electricity import ElectricityParser
 
 
 def runs(conn):
-    return {r["original_name"]: r["status"] for r in conn.execute(
-        "SELECT d.original_name, r.status FROM v_current_runs r JOIN documents d ON d.id = r.document_id")}
+    return {(r["original_name"], r["parser"]): r["status"] for r in conn.execute(
+        "SELECT d.original_name, r.parser, r.status FROM v_current_runs r JOIN documents d ON d.id = r.document_id")}
 
 
 def test_import_archives_by_hash_and_records_periods(conn, data, tmp_path):
@@ -23,7 +23,9 @@ def test_import_archives_by_hash_and_records_periods(conn, data, tmp_path):
     period = conn.execute("SELECT * FROM v_electricity_periods").fetchone()
     assert (period["period_start"], period["period_end"], period["days"]) == ("2025-01-01", "2025-02-28", 59)
     assert (period["quantity"], period["f1_kwh"], period["total_eur"]) == (350, 120, 143.85)
-    assert runs(conn) == {"Bolletta Gennaio.pdf": "ok"}
+    assert (period["supply_code"], period["supply_name"], period["kind"]) == (POD, POD, "usage")
+    assert period["issue_date"] == "2025-03-10"
+    assert runs(conn) == {("Bolletta Gennaio.pdf", "electricity"): "ok", ("Bolletta Gennaio.pdf", "gas"): "not_applicable"}
 
 
 def test_same_content_is_imported_once(conn, data, tmp_path):
@@ -58,10 +60,14 @@ def test_statuses_for_partial_unrelated_and_broken_files(conn, data, tmp_path):
     (tmp_path / "in" / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
     report = import_paths(conn, data, [tmp_path / "in"])
 
-    assert runs(conn) == {"partial.pdf": "partial", "gas.pdf": "not_applicable", "broken.pdf": "failed"}
-    by_name = {o.document: o for o in report.runs}
-    assert "oneri_di_sistema_eur" in by_name["partial.pdf"].message
-    assert by_name["broken.pdf"].message.startswith("cannot read PDF")
+    assert runs(conn) == {
+        ("partial.pdf", "electricity"): "partial", ("partial.pdf", "gas"): "not_applicable",
+        ("gas.pdf", "electricity"): "not_applicable", ("gas.pdf", "gas"): "ok",
+        ("broken.pdf", "electricity"): "failed", ("broken.pdf", "gas"): "failed",
+    }
+    by_name = {(o.document, o.parser): o for o in report.runs}
+    assert "oneri_di_sistema_eur" in by_name["partial.pdf", "electricity"].message
+    assert by_name["broken.pdf", "gas"].message.startswith("cannot read PDF")
 
 
 def test_reparse_adds_a_run_and_the_latest_one_counts(conn, data, tmp_path, monkeypatch):
@@ -71,8 +77,23 @@ def test_reparse_adds_a_run_and_the_latest_one_counts(conn, data, tmp_path, monk
 
     monkeypatch.setattr(ElectricityParser, "version", ElectricityParser.version + 1)
     outcomes = reparse(conn, data)
-    assert [o.status for o in outcomes] == ["ok"]
-    assert conn.execute("SELECT COUNT(*) FROM extraction_runs").fetchone()[0] == 2
+    assert [(o.parser, o.status) for o in outcomes] == [("electricity", "ok")]
+    assert conn.execute("SELECT COUNT(*) FROM extraction_runs").fetchone()[0] == 3  # electricity twice, gas once
     # periods of the superseded run stay in the table but not in the views
     assert conn.execute("SELECT COUNT(*) FROM billing_periods").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM v_periods").fetchone()[0] == 1
+
+
+def test_combined_bill_yields_one_period_per_supply(conn, data, tmp_path):
+    make_pdf(tmp_path / "in" / "both.pdf", ["Sintesi\n", GAS_PAGE, legacy_bill()])
+    import_paths(conn, data, [tmp_path / "in"])
+    periods = {(r["utility"], r["supply_code"], r["quantity"]) for r in conn.execute("SELECT * FROM v_periods")}
+    assert periods == {("electricity", POD, 350), ("gas", PDR, 80)}
+    assert conn.execute("SELECT COUNT(*) FROM supplies").fetchone()[0] == 2
+
+
+def test_supplies_are_reused_across_documents(conn, data, tmp_path):
+    make_pdf(tmp_path / "in" / "a.pdf", [legacy_bill()])
+    make_pdf(tmp_path / "in" / "b.pdf", [legacy_bill(start="01.03.2025", end="30.04.2025")])
+    import_paths(conn, data, [tmp_path / "in"])
+    assert [tuple(r) for r in conn.execute("SELECT code, periods FROM v_supplies")] == [(POD, 2)]

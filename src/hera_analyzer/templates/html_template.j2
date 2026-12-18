@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Analisi Consumi Elettrici</title>
+    <title>Analisi Consumi - {{ titolo }}</title>
     <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
     <style>
         * {
@@ -177,7 +177,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1>📊 Analisi Consumi Elettrici</h1>
+            <h1>📊 Analisi Consumi - {{ titolo }}</h1>
             <p>Visualizzazione interattiva dei consumi settimanali</p>
         </div>
         
@@ -215,12 +215,12 @@
         });
         
         function calcolaStatistiche(dati) {
-            const consumiSettimanali = dati.consumo_settimanale_kwh.filter(c => c > 0);
-            const consumiGiornalieri = dati.consumo_giornaliero_kwh.filter(c => c > 0);
+            const consumiSettimanali = dati.consumo_settimanale.filter(c => c > 0);
+            const consumiGiornalieri = dati.consumo_giornaliero.filter(c => c > 0);
             const costoTotaleSettimanale = dati.costo_totale_settimana_eur.filter(c => c > 0);
             
-            const totale_kwh = consumiSettimanali.reduce((a, b) => a + b, 0);
-            const media = totale_kwh / consumiSettimanali.length;
+            const totale = consumiSettimanali.reduce((a, b) => a + b, 0);
+            const media = totale / consumiSettimanali.length;
             const week_max = Math.max(...consumiSettimanali);
             const week_min = Math.min(...consumiSettimanali);
             const mediaGiornaliera = consumiGiornalieri.reduce((a, b) => a + b, 0) / consumiGiornalieri.length;
@@ -228,7 +228,7 @@
             const coperturaVal = (consumiSettimanali.length / 52 * 100);
             
             return {
-                totale_kwh: totale_kwh.toFixed(0),
+                totale: totale.toFixed(0),
                 week_max: week_max.toFixed(1),
                 week_min: week_min.toFixed(1),
                 copertura: coperturaVal.toFixed(1),
@@ -248,20 +248,20 @@
             statsContainer.innerHTML = `
                 <div class="stat-card">
                     <h3>Consumo Totale</h3>
-                    <div class="value">${stats.totale_kwh}</div>
-                    <div class="unit">kWh</div>
+                    <div class="value">${stats.totale}</div>
+                    <div class="unit">{{ unit }}</div>
                 </div>
 
                 <!-- non ha molto senso
                 <div class="stat-card">
                     <h3>Media Settimanale</h3>
                     <div class="value">${stats.media}</div>
-                    <div class="unit">kWh/settimana</div>
+                    <div class="unit">{{ unit }}/settimana</div>
                 </div>
                 <div class="stat-card">
                     <h3>Media Giornaliera</h3>
                     <div class="value">${stats.mediaGiornaliera}</div>
-                    <div class="unit">kWh/giorno</div>
+                    <div class="unit">{{ unit }}/giorno</div>
                 </div>
                 -->
 
@@ -269,12 +269,12 @@
                 <div class="stat-card">
                     <h3>Minimo Settimanale</h3>
                     <div class="value">${stats.week_min}</div>
-                    <div class="unit">kWh</div>
+                    <div class="unit">{{ unit }}</div>
                 </div>
                 <div class="stat-card">
                     <h3>Massimo Settimanale</h3>
                     <div class="value">${stats.week_max}</div>
-                    <div class="unit">kWh</div>
+                    <div class="unit">{{ unit }}</div>
                 </div>
 
                 <div class="stat-card">
@@ -297,20 +297,20 @@
             
             const trace1 = {
                 x: dati.settimane,
-                y: dati.consumo_settimanale_kwh,
+                y: dati.consumo_settimanale,
                 type: 'bar',
                 name: 'Consumo Settimanale',
                 marker: {
-                    color: dati.consumo_settimanale_kwh,
+                    color: dati.consumo_settimanale,
                     colorscale: 'Viridis',
                     showscale: true,
                     colorbar: {
-                        title: 'kWh'
+                        title: '{{ unit }}'
                     }
                 },
-                text: dati.consumo_settimanale_kwh.map(c => c.toFixed(2) + ' kWh'),
+                text: dati.consumo_settimanale.map(c => c.toFixed(2) + ' {{ unit }}'),
                 hovertemplate: '<b>Settimana %{x}</b><br>' +
-                            'Consumo: %{y:.2f} kWh<br>' +
+                            'Consumo: %{y:.2f} {{ unit }}<br>' +
                             'Costo: %{customdata} €<br>' +
                             '<extra></extra>',
                 customdata: dati.costo_totale_settimana_eur
@@ -318,7 +318,7 @@
             
             const trace2 = {
                 x: dati.settimane,
-                y: dati.consumo_giornaliero_kwh,
+                y: dati.consumo_giornaliero,
                 type: 'scatter',
                 mode: 'lines+markers',
                 name: 'Consumo Giornaliero Medio',
@@ -332,13 +332,13 @@
                     color: '#ff6b6b'
                 },
                 hovertemplate: '<b>Settimana %{x}</b><br>' +
-                            'Media giornaliera: %{y:.2f} kWh/giorno<br>' +
+                            'Media giornaliera: %{y:.2f} {{ unit }}/giorno<br>' +
                             '<extra></extra>'
             };
             
             const layout = {
                 title: {
-                    text: `Consumi Elettrici - Anno ${anno}`,
+                    text: `Consumi {{ titolo }} - Anno ${anno}`,
                     font: { size: 24, color: '#2d3748' }
                 },
                 xaxis: {
@@ -349,12 +349,12 @@
                     dtick: 2
                 },
                 yaxis: {
-                    title: 'Consumo Settimanale (kWh)',
+                    title: 'Consumo Settimanale ({{ unit }})',
                     gridcolor: '#e2e8f0',
                     side: 'left'
                 },
                 yaxis2: {
-                    title: 'Consumo Giornaliero Medio (kWh/giorno)',
+                    title: 'Consumo Giornaliero Medio ({{ unit }}/giorno)',
                     overlaying: 'y',
                     side: 'right',
                     gridcolor: '#fee',

@@ -1,9 +1,10 @@
 from datetime import date
 
-from conftest import flat_bill, import_bills, legacy_bill, make_pdf
+from conftest import POD_2, flat_bill, gas_bill, import_bills, legacy_bill, make_pdf
 
 from hera_analyzer.checks import run_checks
 from hera_analyzer.importer import import_paths
+from hera_analyzer.parsing.gas import GasParser
 
 
 def found(conn):
@@ -53,3 +54,44 @@ def test_results_are_stored_and_replaced(conn, data, tmp_path):
     run_checks(conn)
     run_checks(conn)
     assert conn.execute("SELECT COUNT(*) FROM check_results").fetchone()[0] == 1
+
+
+def test_gaps_are_per_supply(conn, data, tmp_path):
+    # one household's January and another's March: no gap within either supply
+    import_bills(conn, data, tmp_path / "in", [flat_bill(date(2025, 1, 1), date(2025, 1, 31)),
+                                               flat_bill(date(2025, 3, 1), date(2025, 3, 31), pod=POD_2)])
+    assert run_checks(conn) == []
+
+
+def test_duplicate_bill(conn, data, tmp_path):
+    bill = flat_bill(date(2025, 1, 1), date(2025, 1, 31))
+    make_pdf(tmp_path / "in" / "a.pdf", [bill])
+    make_pdf(tmp_path / "in" / "b.pdf", ["Copia conforme\n", bill])
+    import_paths(conn, data, [tmp_path / "in"])
+    assert found(conn) == {("duplicate_bill", "warning")}
+
+
+def test_document_with_no_bill_is_a_warning(conn, data, tmp_path):
+    make_pdf(tmp_path / "in" / "letter.pdf", ["Gentile cliente,\nla informiamo che...\n"])
+    import_paths(conn, data, [tmp_path / "in"])
+    assert found(conn) == {("parse_nothing_found", "warning")}
+
+
+def test_parser_that_finds_nothing_in_a_bill_of_another_kind_is_quiet(conn, data, tmp_path):
+    import_bills(conn, data, tmp_path / "in", [legacy_bill(), gas_bill("01.03.2025", "30.04.2025", smc="200",
+                                                                       totale="150,00")])
+    assert found(conn) == set()
+
+
+def test_unit_price_is_not_checked_on_tiny_consumption(conn, data, tmp_path):
+    # 3 Smc in a summer month: fixed charges make 6 EUR/Smc, which is fine
+    import_bills(conn, data, tmp_path / "in", [gas_bill("01.07.2025", "31.07.2025", smc="3", totale="18,00")])
+    assert ("unit_price", "warning") not in found(conn)
+
+
+def test_documents_read_by_an_older_parser(conn, data, tmp_path, monkeypatch):
+    import_bills(conn, data, tmp_path / "in", [legacy_bill()])
+    monkeypatch.setattr(GasParser, "version", GasParser.version + 1)
+    findings = run_checks(conn)
+    assert {(f.check_name, f.severity) for f in findings} == {("parser_outdated", "warning")}
+    assert "hera reparse" in findings[0].message

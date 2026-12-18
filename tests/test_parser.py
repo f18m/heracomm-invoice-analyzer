@@ -1,20 +1,26 @@
 from datetime import date
 
 import pytest
-from conftest import GAS_PAGE, bill_2026, legacy_bill
+from conftest import GAS_PAGE, PDR, POD, bill_2026, gas_bill, legacy_bill
 
 from hera_analyzer.parsing.electricity import ElectricityParser, italian_number
+from hera_analyzer.parsing.gas import GasParser
 
 
 def parse(*pages):
     return ElectricityParser().parse_pages(list(pages))
 
 
+def parse_gas(*pages):
+    return GasParser().parse_pages(list(pages))
+
+
 def test_legacy_layout():
     result = parse(legacy_bill(materia="1.234,56", totale="1.317,16"))
     (p,) = result.periods
-    assert (p.utility, p.layout, p.unit) == ("electricity", "legacy", "kWh")
+    assert (p.utility, p.layout, p.unit, p.kind) == ("electricity", "legacy", "kWh", "usage")
     assert (p.period_start, p.period_end) == (date(2025, 1, 1), date(2025, 2, 28))
+    assert (p.supply_code, p.issue_date) == (POD, date(2025, 3, 10))
     assert p.quantity == 350
     assert p.total_eur == pytest.approx(1317.16)
     assert p.values["f1_kwh"].value == 120
@@ -28,6 +34,7 @@ def test_2026_layout():
     (p,) = parse(bill_2026()).periods
     assert p.layout == "hera_2026"
     assert p.period_start == date(2026, 3, 1)
+    assert (p.supply_code, p.issue_date) == (POD, date(2026, 5, 15))
     assert p.quantity == 300
     assert p.values["materia_energia_eur"].value == pytest.approx(90)
     assert p.total_eur == pytest.approx(145)
@@ -45,10 +52,63 @@ def test_missing_total_is_reported_first():
     assert p.missing[0] == "total_eur"
 
 
+def test_missing_supply_code_is_reported():
+    (p,) = parse(legacy_bill(pod=None)).periods
+    assert p.supply_code is None
+    assert p.missing == ["supply_code"]
+
+
+def test_issue_date_elsewhere_in_the_document_is_used():
+    cover = "Riepilogo\nData emissione 25.06.2018\n"
+    (p,) = parse(cover, legacy_bill(issued=None)).periods
+    assert p.issue_date == date(2018, 6, 25)
+
+
+def test_cover_pages_before_the_first_period_are_not_a_section():
+    cover = "Energia elettrica\nSintesi dei suoi contratti\nTotale da pagare 143,85 €\n"
+    result = parse(cover, legacy_bill())
+    assert len(result.periods) == 1
+    assert result.problems == []
+
+
+def test_combined_transport_and_system_charges_line():
+    text = legacy_bill(trasporto=None, oneri=None).replace(
+        "Totale imposte", "Spesa per il trasporto, la gestione del contatore ed oneri di sistema 52,10 €\nTotale imposte")
+    (p,) = parse(text).periods
+    assert p.values["trasporto_e_oneri_eur"].value == pytest.approx(52.10)
+    assert "trasporto_e_contatore_eur" not in p.values and "oneri_di_sistema_eur" not in p.values
+    assert p.missing == []
+
+
+def test_cost_only_section_is_an_adjustment():
+    adjustment = ("Bolletta energia elettrica\nPeriodo: dal 01.01.2022 al 31.03.2023\n"
+                  f"POD (Punto di prelievo): {POD}\nAltre partite\n14,77 €\nTotale bolletta/contratto 16,25 €\n")
+    result = parse(legacy_bill(), adjustment)
+    usage, adj = result.periods
+    assert usage.kind == "usage"
+    assert (adj.kind, adj.quantity, adj.total_eur, adj.values) == ("adjustment", None, pytest.approx(16.25), {})
+    assert (adj.period_start, adj.period_end) == (date(2022, 1, 1), date(2023, 3, 31))
+    assert adj.missing == [] and result.problems == []
+
+
+def test_section_with_materia_but_no_consumption_is_a_problem():
+    text = ("Bolletta energia elettrica\nPeriodo: dal 01.01.2025 al 28.02.2025\n"
+            "Spesa per la materia energia 61,25 €\nTotale bolletta/contratto 70,00 €\n")
+    result = parse(text)
+    assert result.periods == []
+    assert "consumption not found" in result.problems[0]
+
+
 def test_gas_pages_are_skipped():
     result = parse(GAS_PAGE, legacy_bill())
     assert len(result.periods) == 1
     assert result.periods[0].quantity == 350
+
+
+def test_section_of_another_utility_is_not_electricity():
+    water = "Bolletta servizio idrico\nPeriodo: dal 01.01.2025 al 28.02.2025\nConsumo 30 m3\n"
+    result = parse(legacy_bill(), water)
+    assert len(result.periods) == 1 and result.problems == []
 
 
 def test_two_periods_in_one_document():
@@ -56,15 +116,30 @@ def test_two_periods_in_one_document():
     assert [p.period_start.month for p in result.periods] == [1, 3]
 
 
-def test_section_without_consumption_is_a_problem_not_a_period():
-    text = "Bolletta energia elettrica\nPeriodo: dal 01.01.2025 al 28.02.2025\nTotale bolletta/contratto 10,00 €\n"
-    result = parse(text)
-    assert result.periods == []
-    assert "consumption not found" in result.problems[0]
-
-
 def test_unrelated_document_yields_nothing():
     result = parse("Comunicazione ai clienti\nNessun importo\n")
+    assert result.periods == [] and result.problems == []
+
+
+def test_gas_bill():
+    (p,) = parse_gas(legacy_bill(), gas_bill(materia="1.060,00", totale="1.099,00")).periods
+    assert (p.utility, p.unit, p.layout, p.kind) == ("gas", "Smc", "legacy", "usage")
+    assert (p.supply_code, p.issue_date) == (PDR, date(2025, 3, 10))
+    assert (p.period_start, p.period_end, p.quantity) == (date(2025, 1, 1), date(2025, 2, 28), 80)
+    assert p.values["materia_gas_eur"].value == pytest.approx(1060)
+    assert p.values["oneri_di_sistema_eur"].value == pytest.approx(5)
+    assert p.total_eur == pytest.approx(1099)
+    assert p.missing == []
+
+
+def test_gas_bill_with_combined_transport_line():
+    (p,) = parse_gas(gas_bill(combined=True)).periods
+    assert p.values["trasporto_e_oneri_eur"].value == pytest.approx(15)
+    assert p.missing == []
+
+
+def test_gas_parser_ignores_electricity_only_documents():
+    result = parse_gas("Energia elettrica\n", legacy_bill())
     assert result.periods == [] and result.problems == []
 
 
