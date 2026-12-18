@@ -17,6 +17,8 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # tags, for the version (setuptools-scm)
       - name: Install uv and set the Python version
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:

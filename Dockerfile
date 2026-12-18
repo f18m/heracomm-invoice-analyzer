@@ -4,6 +4,10 @@
 FROM python:3.13-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
+# the version setuptools-scm would read from git, which is not in the build context
+# (.github/workflows/docker.yml passes the tag-based one)
+ARG VERSION=0+docker
+ENV SETUPTOOLS_SCM_PRETEND_VERSION_FOR_HERACOMM_INVOICE_ANALYZER=$VERSION
 WORKDIR /app
 # dependencies first, so code changes reuse this layer
 RUN --mount=type=cache,target=/root/.cache/uv \

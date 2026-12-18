@@ -12,7 +12,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import datetime, time
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -88,6 +88,20 @@ class PasswordCheck:
             )
 
 
+def local_time(stamp: str | None) -> str:
+    """Show a time stored in the database (ISO, UTC) in the server's time zone.
+
+    Args:
+        stamp: The stored time, e.g. "2026-12-18T23:38:43+00:00", or None.
+
+    Returns:
+        The local time to the minute, e.g. "2026-12-19 00:38" in Europe/Rome; "-" for None.
+    """
+    if not stamp:
+        return "-"
+    return datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def require_same_site(request: Request) -> None:
     """Refuse a state-changing request that may come from another site.
 
@@ -127,6 +141,7 @@ class HeraServer:
         env = Environment(
             loader=PackageLoader("hera_analyzer.server", "templates"), autoescape=select_autoescape(default=True)
         )
+        env.filters["local_time"] = local_time
         self.templates = Jinja2Templates(env=env)
 
     @property

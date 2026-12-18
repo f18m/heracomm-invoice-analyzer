@@ -6,7 +6,7 @@
     <p><span class="badge running">running</span> importing the inbox and syncing the portal…</p>
   {% elif last %}
     <p>Last run <span class="badge {{ last.status }}">{{ last.status }}</span>
-      started {{ last.started_at | replace("T", " ") }} UTC ({{ last.trigger }}{% if last.duration_s is not none %}, {{ last.duration_s }} s{% endif %}):
+      started {{ last.started_at | local_time }} ({{ last.trigger }}{% if last.duration_s is not none %}, {{ last.duration_s }} s{% endif %}):
       {{ last.inbox_imported }} from the inbox, {{ last.downloaded }} downloaded.</p>
     {% if last.message %}<pre>{{ last.message }}</pre>{% endif %}
   {% else %}
