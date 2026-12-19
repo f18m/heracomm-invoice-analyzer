@@ -1,7 +1,7 @@
 # hera: `hera serve` (web UI + daily sync) for a NAS or home server.
 # Build: docker build -t hera .   Run: see compose.yaml and README.md ("Docker").
 
-FROM python:3.13-slim AS builder
+FROM python:3.15-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
 # the version setuptools-scm would read from git, which is not in the build context
@@ -19,7 +19,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-editable --no-dev --extra server
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 # tzdata: TZ (e.g. Europe/Rome) sets the local time of the daily sync
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
