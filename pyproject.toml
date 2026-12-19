@@ -27,6 +27,7 @@ hera = "hera_analyzer.cli:main"
 
 [project.optional-dependencies]
 server = [
+    "apprise>=1.9",
     "fastapi>=0.168.3",
     "uvicorn>=0.58.0",
 ]

@@ -1,0 +1,821 @@
+{
+  "uid": "hera-usage",
+  "title": "hera: usage and costs",
+  "description": "Consumption, costs and sync status from the hera database (provisioned; edit a copy).",
+  "tags": [
+    "hera"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-3y",
+    "to": "now"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "supply",
+        "label": "Supply",
+        "type": "query",
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "hera-sqlite"
+        },
+        "hide": 0,
+        "query": "SELECT supply_id AS __value, utility || ' ' || name AS __text FROM v_supplies WHERE first_day IS NOT NULL ORDER BY utility, name",
+        "definition": "SELECT supply_id AS __value, utility || ' ' || name AS __text FROM v_supplies WHERE first_day IS NOT NULL ORDER BY utility, name",
+        "refresh": 1,
+        "sort": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {},
+        "options": []
+      },
+      {
+        "name": "supply_name",
+        "label": "Supply name",
+        "type": "query",
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "hera-sqlite"
+        },
+        "hide": 2,
+        "query": "SELECT utility || ' ' || name FROM v_supplies WHERE supply_id = ${supply}",
+        "definition": "SELECT utility || ' ' || name FROM v_supplies WHERE supply_id = ${supply}",
+        "refresh": 1,
+        "sort": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {},
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Status",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Last sync",
+      "description": "How the last sync run of hera serve ended, and when it started.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT status, started_at AS time FROM v_sync_runs ORDER BY started_at DESC LIMIT 1",
+          "queryText": "SELECT status, started_at AS time FROM v_sync_runs ORDER BY started_at DESC LIMIT 1",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "ok": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "ok"
+                },
+                "failed": {
+                  "color": "red",
+                  "index": 1,
+                  "text": "failed"
+                },
+                "running": {
+                  "color": "blue",
+                  "index": 2,
+                  "text": "running"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^status$/",
+          "values": false
+        },
+        "colorMode": "background",
+        "textMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Errors",
+      "description": "Findings of severity error in the last check run (see hera check or the frontend's Checks page).",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS findings FROM check_results WHERE severity = 'error'",
+          "queryText": "SELECT COUNT(*) AS findings FROM check_results WHERE severity = 'error'",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "textMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Warnings",
+      "description": "Findings of severity warning in the last check run (see hera check or the frontend's Checks page).",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS findings FROM check_results WHERE severity = 'warning'",
+          "queryText": "SELECT COUNT(*) AS findings FROM check_results WHERE severity = 'warning'",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "textMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Recent sync runs",
+      "description": "The last ten sync runs, newest first. Times are UTC.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT started_at, trigger, status, duration_s AS seconds, inbox_imported AS inbox, downloaded, message FROM v_sync_runs ORDER BY started_at DESC LIMIT 10",
+          "queryText": "SELECT started_at, trigger, status, duration_s AS seconds, inbox_imported AS inbox, downloaded, message FROM v_sync_runs ORDER BY started_at DESC LIMIT 10",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "ok"
+                      },
+                      "failed": {
+                        "color": "red",
+                        "index": 1,
+                        "text": "failed"
+                      },
+                      "running": {
+                        "color": "blue",
+                        "index": 2,
+                        "text": "running"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "message"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 420
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Check findings",
+      "description": "What the last check run found: gaps, overlaps, misread values, unusual prices.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT severity, check_name AS \"check\", message FROM check_results ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, check_name",
+          "queryText": "SELECT severity, check_name AS \"check\", message FROM check_results ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, check_name",
+          "timeColumns": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "Supply: ${supply_name}",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Daily consumption, weekly average",
+      "description": "Consumption per day, averaged over each week (kWh, Smc or m³). Bills are spread evenly over their days, so a week inside one bill shows that bill's daily average.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT CAST(strftime('%s', week_start) AS INTEGER) AS time, quantity_per_day AS \"per day\" FROM v_weekly_usage WHERE supply_id = ${supply} AND CAST(strftime('%s', week_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', week_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "queryText": "SELECT CAST(strftime('%s', week_start) AS INTEGER) AS time, quantity_per_day AS \"per day\" FROM v_weekly_usage WHERE supply_id = ${supply} AND CAST(strftime('%s', week_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', week_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 6,
+            "barAlignment": -1,
+            "spanNulls": false
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Cost per week",
+      "description": "Cost of each week, from the bills' net amounts (taxes included), spread over their days.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT CAST(strftime('%s', week_start) AS INTEGER) AS time, cost_eur AS cost FROM v_weekly_usage WHERE supply_id = ${supply} AND CAST(strftime('%s', week_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', week_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "queryText": "SELECT CAST(strftime('%s', week_start) AS INTEGER) AS time, cost_eur AS cost FROM v_weekly_usage WHERE supply_id = ${supply} AND CAST(strftime('%s', week_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', week_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyEUR",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 6,
+            "barAlignment": -1,
+            "spanNulls": false
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Price per unit",
+      "description": "Total cost of each bill divided by its consumption (EUR per kWh, Smc or m³), at the start of its period. Fixed charges are included, so a small consumption gives a high price.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT CAST(strftime('%s', period_start) AS INTEGER) AS time, total_eur / quantity AS \"EUR per unit\" FROM v_periods WHERE supply_id = ${supply} AND kind = 'usage' AND quantity > 0 AND total_eur IS NOT NULL AND period_id NOT IN (SELECT period_id FROM v_cancelled_periods) AND period_id NOT IN (SELECT period_id FROM v_duplicate_periods) AND CAST(strftime('%s', period_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', period_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "queryText": "SELECT CAST(strftime('%s', period_start) AS INTEGER) AS time, total_eur / quantity AS \"EUR per unit\" FROM v_periods WHERE supply_id = ${supply} AND kind = 'usage' AND quantity > 0 AND total_eur IS NOT NULL AND period_id NOT IN (SELECT period_id FROM v_cancelled_periods) AND period_id NOT IN (SELECT period_id FROM v_duplicate_periods) AND CAST(strftime('%s', period_start) AS INTEGER) >= $__from / 1000 AND CAST(strftime('%s', period_start) AS INTEGER) < $__to / 1000 ORDER BY time",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyEUR",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "always",
+            "pointSize": 6,
+            "barAlignment": -1,
+            "spanNulls": false
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Years",
+      "description": "Consumption and cost per calendar year. Coverage: share of the year's days covered by bills; a year below 100% is missing bills.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT year, round(quantity, 1) AS consumption, unit, round(total_cost_eur, 2) AS cost, round(adjustments_eur, 2) AS adjustments, round(coverage_pct, 1) AS coverage FROM v_yearly_usage WHERE supply_id = ${supply} ORDER BY year DESC",
+          "queryText": "SELECT year, round(quantity, 1) AS consumption, unit, round(total_cost_eur, 2) AS cost, round(adjustments_eur, 2) AS adjustments, round(coverage_pct, 1) AS coverage FROM v_yearly_usage WHERE supply_id = ${supply} ORDER BY year DESC",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "adjustments"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "coverage"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "orange",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 99.9
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "year"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "All supplies",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Cost per year and supply",
+      "description": "Every supply's yearly consumption and cost, newest year first.",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "hera-sqlite"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "hera-sqlite"
+          },
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT year, utility, supply_name AS supply, round(quantity, 1) AS consumption, unit, round(total_cost_eur, 2) AS cost, round(coverage_pct, 1) AS coverage FROM v_yearly_usage ORDER BY year DESC, utility, supply",
+          "queryText": "SELECT year, utility, supply_name AS supply, round(quantity, 1) AS consumption, unit, round(total_cost_eur, 2) AS cost, round(coverage_pct, 1) AS coverage FROM v_yearly_usage ORDER BY year DESC, utility, supply",
+          "timeColumns": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "coverage"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "year"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}
