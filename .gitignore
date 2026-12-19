@@ -223,6 +223,6 @@ bills/
 data/
 
 # Docker Compose folders on the NAS (compose.yaml): passwords, bills, Grafana state
-secrets/
-inbox/
-grafana/
+/secrets/
+/inbox/
+/grafana/

@@ -29,6 +29,7 @@ from hera_analyzer.analysis import DailyUsage
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
 from hera_analyzer.jobs import SyncBusyError, SyncJob, SyncRunStore, Trigger
+from hera_analyzer.notify import Notifier, NotifyEvent
 from hera_analyzer.report import WEEKLY_PAGE, YEARLY_PAGE, ReportWriter
 from hera_analyzer.server.dashboard import Dashboard
 from hera_analyzer.server.scheduler import DailyScheduler
@@ -53,12 +54,16 @@ class ServerConfig:
         password: The UI password; None for no password (only allowed on a loopback address).
         sync_at: The local time of the daily sync; None for no schedule.
         inbox: A folder imported at each sync run; None for none.
+        notifier: Where to send notifications after each run; None for none.
+        notify_on: Which events are notified.
     """
 
     data: DataDir
     password: str | None = field(default=None, repr=False)
     sync_at: time | None = None
     inbox: Path | None = None
+    notifier: Notifier | None = field(default=None, repr=False)
+    notify_on: frozenset[NotifyEvent] = frozenset(NotifyEvent)
 
 
 class PasswordCheck:
@@ -134,7 +139,7 @@ class HeraServer:
             scheduler: The daily schedule (default: one at config.sync_at, if set).
         """
         self.config = config
-        self.job = job or SyncJob(config.data, config.inbox)
+        self.job = job or SyncJob(config.data, config.inbox, notifier=config.notifier, notify_on=config.notify_on)
         if scheduler is None and config.sync_at is not None:
             scheduler = DailyScheduler(self.job, config.sync_at)
         self.scheduler = scheduler
@@ -292,6 +297,7 @@ class HeraServer:
                 "last": runs[0] if runs else None,
                 "next_run": self.scheduler.next_run if self.scheduler else None,
                 "message": message,
+                "notify_on": sorted(self.config.notify_on) if self.config.notifier else None,
             },
         )
 

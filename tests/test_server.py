@@ -118,6 +118,23 @@ def test_run_times_are_shown_in_local_time(monkeypatch):
         clock.tzset()
 
 
+def test_notification_status_is_shown(data, inbox):
+    """Say in the sync box whether notifications are on, and for what."""
+    from hera_analyzer.notify import NotifyEvent
+
+    class Silent:
+        """A notifier that sends nothing."""
+
+        def send(self, notification):
+            """Drop the notification."""
+
+    on = ServerConfig(data, None, None, inbox, Silent(), frozenset({NotifyEvent.FAILURE, NotifyEvent.ERRORS}))
+    with TestClient(HeraServer(on).app()) as client:
+        assert "Notifications: on errors, failure." in client.get("/sync/status").text
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox)).app()) as client:
+        assert "Notifications: off" in client.get("/sync/status").text
+
+
 def test_security_headers(client):
     """Send headers that keep the pages out of frames and stop content sniffing."""
     headers = client.get("/healthz").headers

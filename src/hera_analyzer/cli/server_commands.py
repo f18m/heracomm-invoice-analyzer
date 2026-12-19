@@ -1,4 +1,4 @@
-"""The `hera serve` command: web UI and scheduled sync, for a NAS or home server."""
+"""The `hera serve` and `hera notify-test` commands: web UI, scheduled sync and its notifications."""
 
 from __future__ import annotations
 
@@ -8,11 +8,23 @@ import logging
 import os
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import time
 from pathlib import Path
 
 from hera_analyzer.cli.base import Command
 from hera_analyzer.config import DataDir
+from hera_analyzer.notify import (
+    Notification,
+    Notifier,
+    NotifyError,
+    NotifyEvent,
+    NotifyLevel,
+    parse_events,
+    parse_targets,
+)
+
+EXTRA_MISSING = "error: `hera {command}` needs the server extra: pip install 'heracomm-invoice-analyzer[server]'"
 
 
 def parse_time(text: str) -> time:
@@ -59,6 +71,54 @@ def ui_password(environ: Mapping[str, str]) -> str | None:
             raise ValueError("HERA_UI_PASSWORD_FILE holds an empty password")
         return password
     return environ.get("HERA_UI_PASSWORD") or None
+
+
+@dataclass(frozen=True, slots=True)
+class NotifySettings:
+    """The notification settings of the environment.
+
+    Attributes:
+        targets: Apprise URLs, from HERA_NOTIFY_FILE (e.g. a Docker secret: they may hold
+            tokens or passwords), else HERA_NOTIFY; empty for no notifications.
+        events: What is notified, from HERA_NOTIFY_ON (default: all).
+    """
+
+    targets: tuple[str, ...] = field(repr=False)
+    events: frozenset[NotifyEvent]
+
+    @classmethod
+    def from_environ(cls, environ: Mapping[str, str]) -> NotifySettings:
+        """Read the settings.
+
+        Args:
+            environ: The environment.
+
+        Raises:
+            ValueError: If the file cannot be read or HERA_NOTIFY_ON names an unknown event.
+        """
+        path = environ.get("HERA_NOTIFY_FILE")
+        if path:
+            try:
+                text = Path(path).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise ValueError(f"cannot read HERA_NOTIFY_FILE: {exc.strerror}") from exc
+        else:
+            text = environ.get("HERA_NOTIFY", "")
+        events = parse_events(environ["HERA_NOTIFY_ON"]) if environ.get("HERA_NOTIFY_ON") else frozenset(NotifyEvent)
+        return cls(tuple(parse_targets(text)), events)
+
+    def notifier(self) -> Notifier | None:
+        """Return a notifier for the targets, or None if there are none.
+
+        Raises:
+            NotifyError: If a target is not a valid Apprise URL.
+            ImportError: If the server extra (Apprise) is not installed.
+        """
+        if not self.targets:
+            return None
+        from hera_analyzer.notify import AppriseNotifier
+
+        return AppriseNotifier(self.targets)
 
 
 class ServeCommand(Command):
@@ -113,13 +173,56 @@ class ServeCommand(Command):
             import uvicorn
 
             from hera_analyzer.server.app import HeraServer, ServerConfig
+
+            settings = NotifySettings.from_environ(self.environ)
+            notifier = settings.notifier()
         except ImportError:
-            print(
-                "error: `hera serve` needs the server extra: pip install 'heracomm-invoice-analyzer[server]'",
-                file=sys.stderr,
-            )
+            print(EXTRA_MISSING.format(command="serve"), file=sys.stderr)
+            return 2
+        except (ValueError, NotifyError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 2
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        config = ServerConfig(data, password, args.sync_at, Path(args.inbox) if args.inbox else None)
+        inbox = Path(args.inbox) if args.inbox else None
+        config = ServerConfig(data, password, args.sync_at, inbox, notifier, settings.events)
         uvicorn.run(HeraServer(config).app(), host=args.host, port=args.port, log_level="info", server_header=False)
+        return 0
+
+
+class NotifyTestCommand(Command):
+    """`hera notify-test`: send a test notification to the targets `hera serve` would use."""
+
+    name = "notify-test"
+    help = "Send a test notification to the HERA_NOTIFY targets (needs the server extra)."
+    description = (
+        "Send a test notification to the Apprise URLs in HERA_NOTIFY_FILE or HERA_NOTIFY, the "
+        "ones `hera serve` notifies after a sync run, to check they work."
+    )
+
+    def __init__(self, environ: Mapping[str, str] | None = None) -> None:
+        """Read the settings from this environment (default: os.environ)."""
+        self.environ = os.environ if environ is None else environ
+
+    def run(self, args: argparse.Namespace, data: DataDir) -> int:
+        """Send the test notification; see Command.run."""
+        try:
+            settings = NotifySettings.from_environ(self.environ)
+            notifier = settings.notifier()
+        except ImportError:
+            print(EXTRA_MISSING.format(command="notify-test"), file=sys.stderr)
+            return 2
+        except (ValueError, NotifyError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if notifier is None:
+            print("error: no notification target: set HERA_NOTIFY_FILE or HERA_NOTIFY", file=sys.stderr)
+            return 2
+        events = ", ".join(sorted(settings.events)) or "nothing (HERA_NOTIFY_ON is empty)"
+        body = f"If you can read this, hera's notifications work. After each sync it notifies: {events}."
+        try:
+            notifier.send(Notification(NotifyEvent.BILLS, "hera: test notification", body, NotifyLevel.INFO))
+        except NotifyError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"Test notification sent to {len(settings.targets)} target(s).")
         return 0

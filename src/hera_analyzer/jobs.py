@@ -1,5 +1,7 @@
 """The sync job of `hera serve`: inbox import, portal sync, derived data and reports, recorded in sync_runs.
 
+After each run it can send notifications (notify.py): a failed run, new check errors, new bills.
+
 The daily schedule and the "Sync now" button both run it; a lock keeps two runs from
 overlapping. Each run opens its own database connection, since it runs in its own thread.
 """
@@ -21,6 +23,7 @@ from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
 from hera_analyzer.importer import Importer, inserted_id, utc_now
 from hera_analyzer.models import DocumentSource
+from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, RunNotices
 from hera_analyzer.report import ReportWriter
 from hera_analyzer.sync import PortalSync, SyncAction
 
@@ -149,6 +152,8 @@ class SyncJob:
         data: DataDir,
         inbox: Path | None = None,
         client_factory: Callable[[], portal.PortalClient] = portal.PortalClient,
+        notifier: Notifier | None = None,
+        notify_on: frozenset[NotifyEvent] = frozenset(NotifyEvent),
     ) -> None:
         """Sync into this data folder.
 
@@ -157,10 +162,14 @@ class SyncJob:
             inbox: A folder whose PDFs are imported at each run (already imported ones are
                 skipped by content); None for no inbox.
             client_factory: Makes a portal client per account; tests pass a fake.
+            notifier: Where to send notifications after each run; None for none.
+            notify_on: Which events are notified.
         """
         self.data = data
         self.inbox = inbox
         self.client_factory = client_factory
+        self.notifier = notifier
+        self.notify_on = notify_on
         self._lock = threading.Lock()
 
     @property
@@ -194,14 +203,19 @@ class SyncJob:
     def _run(self, conn: sqlite3.Connection, trigger: Trigger) -> SyncRunResult:
         """Run the steps on an open connection; see run."""
         store = SyncRunStore(conn)
+        notices = RunNotices(conn)
+        last_document = notices.last_document()
         result = SyncRunResult(store.start(trigger))
         log.info("sync run %d started (%s)", result.run_id, trigger)
+        new_errors: set[tuple[str, str]] = set()
         try:
             importer = Importer(conn, self.data)
             self._import_inbox(importer, result)
             self._sync_portal(importer, result)
             DailyUsage(conn).rebuild()
+            previous_errors = notices.error_findings()
             findings = Checker(conn).run()
+            new_errors = notices.error_findings() - previous_errors
             ReportWriter(conn).write(self.data.root / "report")
             errors = sum(f.severity == "error" for f in findings)
             if errors:
@@ -212,9 +226,39 @@ class SyncJob:
             result.state = RunState.FAILED
         if result.state == RunState.RUNNING:
             result.state = RunState.OK
+        self._notify(notices, result, last_document, new_errors)
         store.finish(result)
         log.info("sync run %d finished: %s", result.run_id, result.state)
         return result
+
+    def _notify(
+        self, notices: RunNotices, result: SyncRunResult, last_document: int, new_errors: set[tuple[str, str]]
+    ) -> None:
+        """Send the run's notifications; a failure to send is noted in the run, never fatal.
+
+        Args:
+            notices: Builds the messages.
+            result: The run's result, finished.
+            last_document: The newest document before the run.
+            new_errors: Check errors the previous run did not have.
+        """
+        if self.notifier is None:
+            return
+        wanted: list[Notification | None] = []
+        if result.state == RunState.FAILED and NotifyEvent.FAILURE in self.notify_on:
+            wanted.append(notices.failure(result.lines))
+        if new_errors and NotifyEvent.ERRORS in self.notify_on:
+            wanted.append(notices.new_errors(new_errors))
+        if NotifyEvent.BILLS in self.notify_on:
+            wanted.append(notices.new_bills(last_document))
+        for notification in filter(None, wanted):
+            try:
+                self.notifier.send(notification)
+            except NotifyError as exc:
+                log.warning("sync run %d: %s notification not sent: %s", result.run_id, notification.event, exc)
+                result.lines.append(f"notify: {notification.event} notification not sent: {exc}")
+            else:
+                result.lines.append(f"notify: {notification.event} notification sent")
 
     def _import_inbox(self, importer: Importer, result: SyncRunResult) -> None:
         """Import the inbox folder's new PDFs."""
