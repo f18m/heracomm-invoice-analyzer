@@ -3,6 +3,7 @@
 #   mkdir -p data inbox secrets grafana   # owned by the user below (default 1000:1000)
 #   printf '%s' 'a-long-ui-password' > secrets/ui_password
 #   printf '%s' 'your-hera-password'  > secrets/hera_password
+#   echo 'ntfy://your-topic' > secrets/notify      # Apprise URLs, one per line; empty: no notifications
 #   docker compose up -d                  # UI on http://<nas>:8080, Grafana on http://<nas>:3000
 #
 # Portal accounts: either HERA_EMAIL below with secrets/hera_password, or data/portal.toml
@@ -23,12 +24,15 @@ services:
       HERA_UI_PASSWORD_FILE: /run/secrets/ui_password
       HERA_EMAIL: ""                      # your Hera e-mail (single account); leave empty with portal.toml
       HERA_PASSWORD_FILE: /run/secrets/hera_password
+      HERA_NOTIFY_FILE: /run/secrets/notify   # where to notify after a sync (Apprise URLs)
+      HERA_NOTIFY_ON: failure,errors,bills    # what to notify
     volumes:
       - ./data:/data                      # database, PDF archive, reports, portal.toml
       - ./inbox:/inbox:ro                 # drop PDFs here; each sync imports the new ones
     secrets:
       - ui_password
       - hera_password
+      - notify
 
   grafana:
     image: grafana/grafana-oss:latest
@@ -50,3 +54,5 @@ secrets:
     file: ./secrets/ui_password
   hera_password:
     file: ./secrets/hera_password
+  notify:
+    file: ./secrets/notify

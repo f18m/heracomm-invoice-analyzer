@@ -1,0 +1,11 @@
+# The dashboards shipped with hera (folder hera/). They are reloaded at start and can't be
+# saved from the UI: to change one, save a copy ("Save as") in another folder.
+apiVersion: 1
+providers:
+  - name: hera
+    folder: hera
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards/hera

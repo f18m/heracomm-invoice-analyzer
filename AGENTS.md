@@ -27,9 +27,11 @@ src/hera_analyzer/
   portal.py       PortalClient: Hera portal API client
   sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive
   jobs.py         SyncJob (inbox import + portal sync + checks + reports), SyncRunStore
+  notify.py       notifications after a sync run: RunNotices builds them, AppriseNotifier sends
   server/         `hera serve` (needs the `server` extra): HeraServer (FastAPI app, templates/*.j2,
                   static/ with the vendored htmx), DailyScheduler, Dashboard (the pages' reads)
-Dockerfile, compose.yaml, docker/   the image and the NAS setup (hera serve + Grafana)
+Dockerfile, compose.yaml, docker/   the image and the NAS setup (hera serve + Grafana with its
+                  provisioned datasource and dashboards; tests/test_grafana.py runs their queries)
 tests/            pytest; conftest.py builds made-up bills as PDFs
 ```
 

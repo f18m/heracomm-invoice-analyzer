@@ -36,7 +36,7 @@ Pick one of these:
   ```
 
 - **Docker Compose**, on a NAS or home server: the [frontend](#frontend) with a daily sync
-  of your bills, plus Grafana. The image (`ghcr.io/f18m/heracomm-invoice-analyzer`, amd64
+  of your bills, notifications and Grafana dashboards. The image (`ghcr.io/f18m/heracomm-invoice-analyzer`, amd64
   and arm64) is published by this repository:
 
   ```
@@ -44,6 +44,7 @@ Pick one of these:
   mkdir -p data inbox secrets grafana            # owned by uid 1000, or change `user:` in compose.yaml
   printf '%s' 'a-long-ui-password' > secrets/ui_password
   printf '%s' 'your-hera-password' > secrets/hera_password
+  echo 'ntfy://your-topic' > secrets/notify       # where to notify (see Notifications); empty: none
   # set HERA_EMAIL in compose.yaml, or write data/portal.toml for several accounts
   docker compose up -d                           # frontend on :8080, Grafana on :3000
   ```
@@ -182,6 +183,8 @@ show made-up bills.
 | daily sync, local time | `--sync-at 06:30` | `HERA_SYNC_AT`; unset: no daily sync |
 | inbox folder | `--inbox DIR` | `HERA_INBOX` |
 | password | | `HERA_UI_PASSWORD_FILE` (e.g. a Docker secret), else `HERA_UI_PASSWORD` |
+| notification targets | | `HERA_NOTIFY_FILE` (e.g. a Docker secret), else `HERA_NOTIFY` |
+| what to notify | | `HERA_NOTIFY_ON`: some of `failure,errors,bills` (default: all) |
 
 - **Password.** The browser asks for it (any user name). Without one, `hera serve` only
   listens on `127.0.0.1`. The frontend uses plain HTTP: reach it over your LAN or a VPN,
@@ -191,10 +194,47 @@ show made-up bills.
   `docker compose build` builds the image on the NAS instead of pulling it.
 - **Image tags.** `:latest` is the newest commit on main; pin `:<version>` (a release) or
   `:sha-<commit>` for a fixed build.
-- **Grafana** reads `hera.db` through the
-  [SQLite datasource](https://github.com/fr-ser/grafana-sqlite-datasource), already set up;
-  there are no dashboards yet. The datasource only runs read queries; it shares the data
-  folder read-write because SQLite in WAL mode writes `hera.db-shm` even to read.
+
+### Notifications
+
+After each sync, `hera serve` can tell you:
+
+- **bills**: the new bills, one line per billed period, e.g.
+  `electricity Casa 2026-05-01..2026-06-30: 414.8 kWh, 112.24 EUR`;
+- **errors**: check errors the previous sync did not have (each one is sent once);
+- **failure**: a sync that failed, with what went wrong.
+
+They go through [Apprise](https://github.com/caronc/apprise/wiki), so almost any service
+works: give one URL per line in `HERA_NOTIFY_FILE` (or space-separated in `HERA_NOTIFY`):
+
+```
+ntfy://my-hera-topic                         # ntfy.sh app; pick a topic nobody can guess
+tgram://123456:bot-token/987654              # Telegram bot and chat
+mailtos://user:app-password@gmail.com        # e-mail
+```
+
+`hera notify-test` sends a test message to them. `hera serve` reads them when it starts:
+restart it (`docker compose restart hera`) after changing them. A notification that can't
+be sent is noted in the sync run, which still succeeds. Messages never carry a supply code
+(POD, PDR, contract number), since the services are third parties: a supply is named by its
+label (`hera supplies label`), or else by its utility.
+
+### Grafana
+
+`compose.yaml` runs Grafana on port 3000 (first login `admin`/`admin`) with the hera
+database set up as a datasource and the dashboard **hera: usage and costs**: sync status
+and check findings, then for the supply picked at the top its daily consumption (weekly
+average), weekly cost, price per unit and yearly totals, and a yearly table of every supply.
+
+![Grafana dashboard](docs/screenshots/grafana.png)
+
+The dashboard is provisioned from `docker/grafana/provisioning/` and is read-only: to change
+it, save a copy ("Save as") and edit that. To build your own panels, query the
+[views](#reading-the-database-eg-from-grafana); time columns must be unix seconds, e.g.
+`CAST(strftime('%s', week_start) AS INTEGER) AS time`. Grafana reads `hera.db` through the
+[SQLite datasource](https://github.com/fr-ser/grafana-sqlite-datasource), which only runs
+read queries; it shares the data folder read-write because SQLite in WAL mode writes
+`hera.db-shm` even to read.
 
 ## Data folder
 

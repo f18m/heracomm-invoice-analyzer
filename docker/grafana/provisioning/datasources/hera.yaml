@@ -1,0 +1,13 @@
+# The hera database as a Grafana datasource (plugin frser-sqlite-datasource).
+# The plugin opens it query-only; the folder is mounted read-write only because SQLite in
+# WAL mode needs to create hera.db-shm even to read.
+apiVersion: 1
+datasources:
+  - name: hera
+    uid: hera-sqlite
+    type: frser-sqlite-datasource
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData:
+      path: /var/lib/hera/hera.db
