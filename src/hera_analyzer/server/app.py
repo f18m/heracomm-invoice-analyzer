@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 
 UTILITIES = ("electricity", "gas", "water")
 FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# requests made every few seconds or minutes by the page and the container's health check:
+# their access-log lines would hide everything else
+QUIET_PATHS = frozenset({"/sync/status", "/healthz"})
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -91,6 +94,21 @@ class PasswordCheck:
                 detail="password required",
                 headers={"WWW-Authenticate": 'Basic realm="hera"'},
             )
+
+
+class QuietPolling(logging.Filter):
+    """Drop uvicorn's access-log lines of the polling and health-check requests (QUIET_PATHS)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Keep every line but those of QUIET_PATHS answered with 200.
+
+        uvicorn's access records carry (client, method, path, HTTP version, status) as args.
+        """
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5:
+            path = str(args[2]).split("?", 1)[0]
+            return not (path in QUIET_PATHS and args[4] == 200)
+        return True
 
 
 def local_time(stamp: str | None) -> str:
@@ -164,6 +182,9 @@ class HeraServer:
 
     def startup(self) -> None:
         """Prepare the data folder: close runs a stopped server left open, write the reports."""
+        access_log = logging.getLogger("uvicorn.access")
+        if not any(isinstance(f, QuietPolling) for f in access_log.filters):
+            access_log.addFilter(QuietPolling())
         database = Database.open(self.config.data.db_path)
         try:
             closed = SyncRunStore(database.conn).close_interrupted()
@@ -289,11 +310,14 @@ class HeraServer:
     ) -> Response:
         """Render the sync box: state, last run, next scheduled run, and the button."""
         runs = SyncRunStore(conn).recent(1)
+        running = self.job.running
         return self.templates.TemplateResponse(
             request,
             "_sync_box.j2",
             {
-                "running": starting or self.job.running,
+                "running": starting or running,
+                # right after the button the run may not have started: its progress would be the last run's
+                "progress": self.job.progress.snapshot() if running and not starting else None,
                 "last": runs[0] if runs else None,
                 "next_run": self.scheduler.next_run if self.scheduler else None,
                 "message": message,

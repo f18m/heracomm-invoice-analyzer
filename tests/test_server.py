@@ -174,3 +174,54 @@ def test_ui_password_from_file_or_environment(tmp_path):
 def test_loopback_addresses(host, loopback):
     """Tell the addresses that only this machine can reach."""
     assert is_loopback(host) is loopback
+
+
+def test_sync_box_shows_the_progress_of_a_running_sync(data, inbox):
+    """Show the step, the bills checked, and the downloads' count, size and speed while a sync runs."""
+    from datetime import date
+
+    from hera_analyzer.jobs import SyncJob, SyncProgress
+    from hera_analyzer.sync import Download
+
+    class RunningJob(SyncJob):
+        """A sync job that is always in the middle of a run."""
+
+        @property
+        def running(self):
+            """Pretend a run is in progress."""
+            return True
+
+    job = RunningJob(data, inbox)
+    job.progress = SyncProgress()
+    job.progress.start(7)
+    job.progress.step("portal account casa (1 of 1): signing in, then checking the bills")
+    job.progress.bills_listed(8)
+    for _ in range(2):
+        job.progress.bill_checked()
+    job.progress.bill_downloaded(Download(date(2026, 3, 1), ("ELETTRICITA",), 1, None, 300_000, 1.0))
+
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox), job=job).app()) as client:
+        box = client.get("/sync/status").text
+    assert "portal account casa (1 of 1): signing in, then checking the bills" in box
+    assert '<progress value="2" max="8">' in box and "2 of 8 bill(s) checked" in box
+    assert "1 downloaded (300.0 KB, 300.0 KB/s)" in box
+    assert 'hx-trigger="every 2s"' in box
+
+
+def test_polling_requests_stay_out_of_the_access_log():
+    """Drop the access-log lines of the status polling and the health check, keep the others."""
+    import logging
+
+    from hera_analyzer.server.app import QuietPolling
+
+    def record(path, status):
+        """Make an access-log record as uvicorn does."""
+        args = ("192.0.2.1:5000", "GET", path, "1.1", status)
+        return logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', args, None)
+
+    quiet = QuietPolling()
+    assert not quiet.filter(record("/sync/status", 200))
+    assert not quiet.filter(record("/healthz", 200))
+    assert quiet.filter(record("/sync/status", 401))
+    assert quiet.filter(record("/", 200))
+    assert quiet.filter(logging.LogRecord("hera", logging.INFO, "", 0, "plain message", None, None))

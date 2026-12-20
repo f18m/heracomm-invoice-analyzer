@@ -20,3 +20,5 @@ pre { margin: 0; white-space: pre-wrap; font-size: .85rem; }
 .filters { display: flex; gap: 1rem; align-items: end; margin-bottom: 1rem; }
 button { padding: .4rem 1rem; border-radius: 4px; border: 1px solid #23395b; background: #23395b; color: #fff; cursor: pointer; }
 button[disabled] { opacity: .5; cursor: default; }
+.muted { color: #777; }
+progress { width: 18rem; vertical-align: middle; }

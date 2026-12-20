@@ -16,7 +16,7 @@ from hera_analyzer import portal
 from hera_analyzer.cli.base import Command, Console, Subparsers, add_verbose, iso_date, open_db, refresh
 from hera_analyzer.config import DataDir
 from hera_analyzer.importer import Importer, RunOutcome
-from hera_analyzer.sync import Download, PortalSync, SyncAction
+from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size
 
 # the order and wording of the sync summary lines
 SYNC_ACTIONS = [
@@ -288,12 +288,13 @@ class SyncCommand(PortalCommand):
     def downloaded(d: Download) -> None:
         """Print one line per downloaded bill, as it happens."""
         when = d.issued or "undated"
+        size = f" ({human_size(d.size_bytes)})" if d.size_bytes is not None else ""
         if d.periods is None:
             print(f"    FAILED  {when} {services_text(d.services)}: {d.message}")
         elif d.message:
-            print(f"    ok      {when} {services_text(d.services)}: {d.message}")
+            print(f"    ok      {when} {services_text(d.services)}: {d.message}{size}")
         else:
-            print(f"    ok      {when} {services_text(d.services)}: {d.periods} period(s)")
+            print(f"    ok      {when} {services_text(d.services)}: {d.periods} period(s){size}")
 
 
 class PortalGroup(Command):

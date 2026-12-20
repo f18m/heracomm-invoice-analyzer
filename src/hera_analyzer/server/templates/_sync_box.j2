@@ -3,7 +3,16 @@
   <h2>Sync</h2>
   {% if message %}<p class="note">{{ message }}</p>{% endif %}
   {% if running %}
-    <p><span class="badge running">running</span> importing the inbox and syncing the portal…</p>
+    {% if progress %}
+    <p><span class="badge running">running</span> {{ progress.step }}… <span class="muted">({{ progress.elapsed_s | round | int }} s)</span></p>
+    {% if progress.bills_listed %}
+    <p><progress value="{{ progress.bills_checked }}" max="{{ progress.bills_listed }}">{{ progress.percent }}%</progress>
+      {{ progress.bills_checked }} of {{ progress.bills_listed }} bill(s) checked</p>
+    {% endif %}
+    <p>{{ progress.downloaded }} downloaded ({{ progress.size }}{% if progress.speed %}, {{ progress.speed }}{% endif %}){% if progress.failed %}, <strong>{{ progress.failed }} failed</strong>{% endif %}.</p>
+    {% else %}
+    <p><span class="badge running">running</span> starting…</p>
+    {% endif %}
   {% elif last %}
     <p>Last run <span class="badge {{ last.status }}">{{ last.status }}</span>
       started {{ last.started_at | local_time }} ({{ last.trigger }}{% if last.duration_s is not none %}, {{ last.duration_s }} s{% endif %}):

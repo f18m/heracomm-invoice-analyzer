@@ -11,8 +11,9 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from hera_analyzer.importer import Importer, inserted_id, utc_now
 from hera_analyzer.models import DocumentSource
 from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, RunNotices
 from hera_analyzer.report import ReportWriter
-from hera_analyzer.sync import PortalSync, SyncAction
+from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,123 @@ class SyncRunResult:
     inbox_imported: int = 0
     downloaded: int = 0
     lines: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressSnapshot:
+    """What a sync run was doing at one moment.
+
+    Attributes:
+        step: The current step, for people, e.g. "portal account casa: checking the bills".
+        bills_listed: Bills the portal listed so far.
+        bills_checked: Of those, the ones handled so far.
+        downloaded: Bills downloaded so far.
+        failed: Downloads that failed so far.
+        size_bytes: The size of the PDFs downloaded so far.
+        download_s: The time spent downloading them.
+        elapsed_s: The time since the run started.
+    """
+
+    step: str
+    bills_listed: int = 0
+    bills_checked: int = 0
+    downloaded: int = 0
+    failed: int = 0
+    size_bytes: int = 0
+    download_s: float = 0.0
+    elapsed_s: float = 0.0
+
+    @property
+    def percent(self) -> int | None:
+        """Return the share of the listed bills handled, or None before any is listed."""
+        return round(100 * self.bills_checked / self.bills_listed) if self.bills_listed else None
+
+    @property
+    def size(self) -> str:
+        """Return the size downloaded, for people."""
+        return human_size(self.size_bytes)
+
+    @property
+    def speed(self) -> str | None:
+        """Return the download speed, e.g. "240.0 KB/s", or None before any download."""
+        return f"{human_size(self.size_bytes / self.download_s)}/s" if self.download_s > 0 else None
+
+
+class SyncProgress:
+    """The live progress of the running sync, written by its thread and read by the web pages.
+
+    It is also a SyncObserver: PortalSync reports each listing, bill and download to it.
+    Each step and download is logged, so the server's log shows what a run is doing.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        """Start idle.
+
+        Args:
+            clock: Measures the elapsed time; tests pass a fake.
+        """
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._run_id = 0
+        self._started = clock()
+        self._state = ProgressSnapshot("waiting to start")
+
+    def start(self, run_id: int) -> None:
+        """Begin following a new run."""
+        with self._lock:
+            self._run_id = run_id
+            self._started = self.clock()
+            self._state = ProgressSnapshot("starting")
+
+    def step(self, text: str) -> None:
+        """Move to a new step; the counters are kept."""
+        log.info("sync run %d: %s", self._run_id, text)
+        with self._lock:
+            self._state = replace(self._state, step=text)
+
+    def bills_listed(self, count: int) -> None:
+        """Note that a customer profile listed this many bills."""
+        log.info("sync run %d: %d bill(s) listed", self._run_id, count)
+        with self._lock:
+            self._state = replace(self._state, bills_listed=self._state.bills_listed + count)
+
+    def bill_checked(self) -> None:
+        """Note that one listed bill was handled."""
+        with self._lock:
+            self._state = replace(self._state, bills_checked=self._state.bills_checked + 1)
+
+    def bill_downloaded(self, download: Download) -> None:
+        """Note one download, done or failed."""
+        when = download.issued or "undated"
+        services = ", ".join(download.services) or "no service listed"
+        seconds = download.seconds or 0.0
+        with self._lock:
+            state = self._state
+            if download.size_bytes is None:
+                self._state = replace(state, failed=state.failed + 1, download_s=state.download_s + seconds)
+            else:
+                self._state = replace(
+                    state,
+                    downloaded=state.downloaded + 1,
+                    size_bytes=state.size_bytes + download.size_bytes,
+                    download_s=state.download_s + seconds,
+                )
+        if download.size_bytes is None:
+            log.warning("sync run %d: download of the bill of %s failed: %s", self._run_id, when, download.message)
+        else:
+            log.info(
+                "sync run %d: downloaded the bill of %s (%s; %s in %.1f s)",
+                self._run_id,
+                when,
+                services,
+                human_size(download.size_bytes),
+                seconds,
+            )
+
+    def snapshot(self) -> ProgressSnapshot:
+        """Return the progress now."""
+        with self._lock:
+            return replace(self._state, elapsed_s=self.clock() - self._started)
 
 
 class SyncRunStore:
@@ -170,6 +288,7 @@ class SyncJob:
         self.client_factory = client_factory
         self.notifier = notifier
         self.notify_on = notify_on
+        self.progress = SyncProgress()
         self._lock = threading.Lock()
 
     @property
@@ -206,12 +325,14 @@ class SyncJob:
         notices = RunNotices(conn)
         last_document = notices.last_document()
         result = SyncRunResult(store.start(trigger))
+        self.progress.start(result.run_id)
         log.info("sync run %d started (%s)", result.run_id, trigger)
         new_errors: set[tuple[str, str]] = set()
         try:
             importer = Importer(conn, self.data)
             self._import_inbox(importer, result)
             self._sync_portal(importer, result)
+            self.progress.step("updating the daily usage, the checks and the reports")
             DailyUsage(conn).rebuild()
             previous_errors = notices.error_findings()
             findings = Checker(conn).run()
@@ -226,6 +347,8 @@ class SyncJob:
             result.state = RunState.FAILED
         if result.state == RunState.RUNNING:
             result.state = RunState.OK
+        if self.notifier is not None:
+            self.progress.step("sending the notifications")
         self._notify(notices, result, last_document, new_errors)
         store.finish(result)
         log.info("sync run %d finished: %s", result.run_id, result.state)
@@ -268,6 +391,7 @@ class SyncJob:
             result.lines.append(f"inbox: {self.inbox} is not a folder")
             result.state = RunState.FAILED
             return
+        self.progress.step("importing the inbox folder")
         report = importer.import_paths([self.inbox], source=DocumentSource.FOLDER)
         result.inbox_imported = len(report.imported)
         result.lines.append(f"inbox: {len(report.imported)} new PDF(s), {len(report.duplicates)} already imported")
@@ -283,9 +407,12 @@ class SyncJob:
             result.lines.append(f"portal: {exc}")
             result.state = RunState.FAILED
             return
-        for account in accounts:
+        for number, account in enumerate(accounts, start=1):
+            self.progress.step(
+                f"portal account {account.name} ({number} of {len(accounts)}): signing in, then checking the bills"
+            )
             try:
-                report = PortalSync(importer, self.client_factory()).sync(account)
+                report = PortalSync(importer, self.client_factory(), observer=self.progress).sync(account)
             except portal.PortalError as exc:
                 result.lines.append(f"portal account {account.name}: FAILED {exc}")
                 result.state = RunState.FAILED
