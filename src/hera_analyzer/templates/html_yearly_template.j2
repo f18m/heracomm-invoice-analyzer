@@ -2,6 +2,7 @@
 <html lang="it">
 <head>
     <meta charset="UTF-8">
+    <meta name="generator" content="hera {{ version | e }}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Riepilogo Annuale - {{ titolo }}</title>
     <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
@@ -63,6 +64,17 @@
                 height: 470px;
             }
         }
+        .report-footer {
+            max-width: 1400px;
+            margin: 16px auto 0;
+            text-align: center;
+            color: rgba(255,255,255,0.85);
+            font-size: 0.9em;
+        }
+
+        .report-footer a {
+            color: white;
+        }
     </style>
 </head>
 <body>
@@ -75,6 +87,7 @@
             <div id="chart-yearly"></div>
         </div>
     </div>
+    {% include "_report_footer.j2" %}
 
     <script>
         const yearlyData = {{yearly_json}};
