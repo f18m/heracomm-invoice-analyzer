@@ -194,7 +194,7 @@ def test_sync_box_shows_the_progress_of_a_running_sync(data, inbox):
     job = RunningJob(data, inbox)
     job.progress = SyncProgress()
     job.progress.start(7)
-    job.progress.step("portal account casa (1 of 1): signing in, then checking the bills")
+    job.progress.step("syncing portal account casa (1 of 1)")
     job.progress.bills_listed(8)
     for _ in range(2):
         job.progress.bill_checked()
@@ -202,7 +202,7 @@ def test_sync_box_shows_the_progress_of_a_running_sync(data, inbox):
 
     with TestClient(HeraServer(ServerConfig(data, None, None, inbox), job=job).app()) as client:
         box = client.get("/sync/status").text
-    assert "portal account casa (1 of 1): signing in, then checking the bills" in box
+    assert "syncing portal account casa (1 of 1)" in box
     assert '<progress value="2" max="8">' in box and "2 of 8 bill(s) checked" in box
     assert "1 downloaded (300.0 KB, 300.0 KB/s)" in box
     assert 'hx-trigger="every 2s"' in box
@@ -225,3 +225,196 @@ def test_polling_requests_stay_out_of_the_access_log():
     assert quiet.filter(record("/sync/status", 401))
     assert quiet.filter(record("/", 200))
     assert quiet.filter(logging.LogRecord("hera", logging.INFO, "", 0, "plain message", None, None))
+
+
+# ---- the other hera actions in the web UI (import, reparse, check, report, label, export) ----
+
+ACTIONS = ["/checks/run", "/reports/write", "/reparse", "/supplies/1/label", "/notify/test"]
+
+
+def bill_pdf(tmp_path, name="upload.pdf", **kwargs):
+    """Return the bytes of a made-up one-bill PDF."""
+    path = tmp_path / "uploads" / name
+    make_pdf(path, [legacy_bill(**kwargs)])
+    return path.read_bytes()
+
+
+def upload(client, files):
+    """Post files to the import form, as htmx does."""
+    return client.post("/import", auth=AUTH, headers=HTMX, files=[("files", f) for f in files])
+
+
+@pytest.mark.parametrize("path", ["/supplies", "/reports", "/import", "/export", "/export/csv/periods", "/export/pdfs"])
+def test_action_pages_need_the_password(client, path):
+    """Ask for the password on the new pages and downloads too."""
+    assert client.get(path).status_code == 401
+    assert client.get(path, auth=AUTH).status_code == 200
+
+
+@pytest.mark.parametrize("path", [*ACTIONS, "/import"])
+def test_actions_need_the_password_and_refuse_cross_site_requests(client, path):
+    """Refuse an action without the password, without htmx's header, or from another origin."""
+    assert client.post(path, headers=HTMX).status_code == 401
+    assert client.post(path, auth=AUTH).status_code == 403
+    assert client.post(path, auth=AUTH, headers={**HTMX, "Origin": "http://evil.example"}).status_code == 403
+
+
+def test_header_title_icon_and_external_link(client):
+    """Show the app's name and icon, and mark the link to Hera's site as external."""
+    page = client.get("/", auth=AUTH).text
+    assert "HERA Invoice Analyzer</a>" in page and "<title>Overview · HERA Invoice Analyzer</title>" in page
+    assert 'href="/static/favicon.svg"' in page
+    assert '<a class="external" href="https://login.gruppohera.it/" target="_blank" rel="noopener noreferrer"' in page
+    assert "(external website)" in page
+    icon = client.get("/favicon.ico")  # browsers ask without credentials
+    assert icon.status_code == 200 and icon.headers["content-type"] == "image/png"
+    assert icon.content.startswith(b"\x89PNG")
+    assert client.get("/static/favicon.svg").status_code == 200
+
+
+def test_upload_imports_pdfs_and_skips_other_files(client, conn, tmp_path):
+    """Import uploaded PDFs, skip other files and already imported bills, and refresh the data."""
+    pdf = bill_pdf(tmp_path)
+    first = upload(client, [("bill.pdf", pdf), ("notes.txt", b"not a bill")])
+    assert first.status_code == 200
+    assert "Imported 1 new PDF(s), skipped 0 already imported." in first.text
+    assert "skipped notes.txt: not a PDF or ZIP file" in first.text
+    assert "checks: " in first.text
+    assert "2025-01-01" in client.get("/periods", auth=AUTH).text
+    assert conn.execute("SELECT COUNT(*) FROM daily_usage").fetchone()[0] > 0
+
+    again = upload(client, [("same-bill.pdf", pdf)])
+    assert "Imported 0 new PDF(s), skipped 1 already imported." in again.text
+
+
+def test_upload_names_cannot_leave_the_upload_folder(client, conn, tmp_path):
+    """Keep only the last part of an uploaded file's name."""
+    response = upload(client, [("../../outside.pdf", bill_pdf(tmp_path))])
+    assert "Imported 1 new PDF(s)" in response.text
+    assert conn.execute("SELECT original_name FROM documents").fetchone()[0] == "outside.pdf"
+    assert not (tmp_path.parent / "outside.pdf").exists()
+
+
+def test_upload_without_a_pdf_says_so(client):
+    """Say so when no PDF or ZIP was sent."""
+    response = upload(client, [("photo.jpg", b"\xff\xd8")])
+    assert "Nothing to import: choose PDF or ZIP files." in response.text and "failed" in response.text
+
+
+def test_reparse_checks_and_reports_from_the_ui(client, tmp_path):
+    """Parse again, run the checks and write the reports from their buttons."""
+    upload(client, [("bill.pdf", bill_pdf(tmp_path))])
+    assert (
+        "Parsed 1 document(s) again."
+        in client.post("/reparse", auth=AUTH, headers=HTMX, data={"everything": "true"}).text
+    )
+
+    checks = client.post("/checks/run", auth=AUTH, headers=HTMX).text
+    assert "Checks run." in checks and "checks: 0 error(s)" in checks
+    assert '<div id="findings" hx-swap-oob="true">' in checks
+
+    reports = client.post("/reports/write", auth=AUTH, headers=HTMX).text
+    assert "Wrote 2 report page(s)." in reports and '<div id="report-list" hx-swap-oob="true">' in reports
+    assert "/reports/electricity_IT001E00000001/consumi_annuali.html" in reports
+    assert "/reports/electricity_IT001E00000001/" in client.get("/reports", auth=AUTH).text
+
+
+def test_supply_labels_are_set_and_removed(client, conn, tmp_path):
+    """Label a supply from the Supplies page, and remove the label."""
+    upload(client, [("bill.pdf", bill_pdf(tmp_path))])
+    (supply_id,) = conn.execute("SELECT id FROM supplies").fetchone()
+    assert "IT001E00000001" in client.get("/supplies", auth=AUTH).text
+
+    response = client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": " Casa "})
+    assert "Label set to &#39;Casa&#39;." in response.text
+    assert conn.execute("SELECT label FROM supplies").fetchone()[0] == "Casa"
+    assert "/reports/electricity_Casa/" in client.get("/reports", auth=AUTH).text
+
+    client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": ""})
+    assert conn.execute("SELECT label FROM supplies").fetchone()[0] is None
+    assert "No such supply." in client.post("/supplies/999/label", auth=AUTH, headers=HTMX, data={"label": "x"}).text
+
+
+def test_actions_wait_for_a_running_sync(server, client):
+    """Refuse an action, and the sync button, while other work holds the archive."""
+    with server.job.exclusive("import"):
+        assert "Not now: import is running" in client.post("/checks/run", auth=AUTH, headers=HTMX).text
+        assert "Wait: import is running." in client.post("/sync", auth=AUTH, headers=HTMX).text
+    assert "Checks run." in client.post("/checks/run", auth=AUTH, headers=HTMX).text
+
+
+def test_csv_export_downloads(client, tmp_path):
+    """Download each view as CSV, and nothing else."""
+    upload(client, [("bill.pdf", bill_pdf(tmp_path))])
+    response = client.get("/export/csv/periods", auth=AUTH)
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
+    assert response.headers["content-disposition"] == 'attachment; filename="hera-periods.csv"'
+    assert response.text.splitlines()[0].startswith("period_id,") and "2025-01-01" in response.text
+    assert client.get("/export/csv/documents", auth=AUTH).status_code == 404
+    assert "/export/csv/weekly" in client.get("/export", auth=AUTH).text
+
+
+def test_pdf_export_is_a_zip_of_the_archived_bills(client, tmp_path):
+    """Download the archived PDFs as a ZIP, with readable names."""
+    import io
+    import zipfile
+
+    upload(client, [("scan0001.pdf", bill_pdf(tmp_path))])
+    response = client.get("/export/pdfs", auth=AUTH)
+    assert response.status_code == 200 and response.headers["content-type"] == "application/zip"
+    assert 'filename="hera-bills-all.zip"' in response.headers["content-disposition"]
+    names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+    assert len(names) == 1 and names[0].endswith("_electricity.pdf")
+    empty = zipfile.ZipFile(io.BytesIO(client.get("/export/pdfs?source=portal", auth=AUTH).content))
+    assert empty.namelist() == []
+    assert client.get("/export/pdfs?source=elsewhere", auth=AUTH).status_code == 404
+
+
+def test_test_notification_from_the_ui(data, inbox):
+    """Send a test notification from the sync box, and say when it fails."""
+    from hera_analyzer.notify import NotifyError
+
+    class Recorder:
+        """A notifier that keeps what it is sent, or refuses it."""
+
+        def __init__(self, refuse=False):
+            """Start empty."""
+            self.sent, self.refuse = [], refuse
+
+        def send(self, notification):
+            """Keep the notification, or refuse it."""
+            if self.refuse:
+                raise NotifyError("a notification target refused the message or could not be reached")
+            self.sent.append(notification)
+
+    recorder = Recorder()
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox, recorder)).app()) as client:
+        assert "Send a test notification" in client.get("/sync/status").text
+        assert "Test notification sent." in client.post("/notify/test", headers=HTMX).text
+    assert [n.title for n in recorder.sent] == ["hera: test notification"]
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox, Recorder(refuse=True))).app()) as client:
+        assert "Test notification not sent:" in client.post("/notify/test", headers=HTMX).text
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox)).app()) as client:
+        assert "Send a test notification" not in client.get("/sync/status").text
+        assert "Notifications are off" in client.post("/notify/test", headers=HTMX).text
+
+
+def test_ui_auth_can_be_turned_off_for_a_reverse_proxy(monkeypatch, data, capsys):
+    """Serve on a network address without a password when HERA_UI_AUTH=off, and refuse bad values."""
+    import uvicorn
+
+    from hera_analyzer.cli.server_commands import ui_auth_off
+
+    served = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.update(app=app, **kwargs))
+    monkeypatch.setenv("HERA_UI_PASSWORD", PASSWORD)
+    monkeypatch.setenv("HERA_UI_AUTH", "off")
+    assert main(["--data-dir", str(data.root), "serve", "--host", "0.0.0.0"]) == 0
+    assert served["host"] == "0.0.0.0"
+    with TestClient(served["app"]) as client:
+        assert client.get("/").status_code == 200  # the password is ignored
+
+    monkeypatch.setenv("HERA_UI_AUTH", "maybe")
+    assert main(["--data-dir", str(data.root), "serve"]) == 2
+    assert "HERA_UI_AUTH must be 'password' or 'off'" in capsys.readouterr().err
+    assert ui_auth_off({}) is False and ui_auth_off({"HERA_UI_AUTH": "Password"}) is False

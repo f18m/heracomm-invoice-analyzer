@@ -1,0 +1,13 @@
+<div id="report-list" {% if oob %}hx-swap-oob="true"{% endif %}>
+{% if reports %}
+<ul>
+  {% for r in reports %}
+  <li>{{ r.label }}:
+    {% for page in r.pages %}<a href="/reports/{{ r.folder }}/{{ page }}">{{ "weekly" if "settimanali" in page else "yearly" }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No reports yet: they are written at each sync run and import.</p>
+{% endif %}
+</div>

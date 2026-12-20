@@ -1,0 +1,25 @@
+{% extends "base.j2" %}
+{% block title %}Import{% endblock %}
+{% block content %}
+<section class="box">
+  <h2>Import bills</h2>
+  <p>Bill PDFs, or ZIP files of them, as <code>hera import</code> takes them. Bills already imported are
+    recognised by their content and skipped; the portal sync will not download them again.</p>
+  <form hx-post="/import" hx-encoding="multipart/form-data" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="find button">
+    <input type="file" name="files" accept=".pdf,.zip,application/pdf,application/zip" multiple required>
+    <button type="submit">Import</button>
+    <span class="htmx-indicator">importing…</span>
+  </form>
+</section>
+<section class="box">
+  <h2>Parse again</h2>
+  <p>Read the archived PDFs again with the current parsers, as <code>hera reparse</code> does: needed after an
+    upgrade when the Checks page says documents were read by an older parser.</p>
+  <form hx-post="/reparse" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="find button">
+    <label><input type="checkbox" name="everything" value="true"> every document, not only those read by an older parser</label>
+    <button type="submit">Parse again</button>
+    <span class="htmx-indicator">parsing…</span>
+  </form>
+</section>
+<div id="action-result"></div>
+{% endblock %}

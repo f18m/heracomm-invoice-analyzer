@@ -1,13 +1,15 @@
-"""The web app of `hera serve`: a few read-only pages and a "Sync now" button.
+"""The web app of `hera serve`: the archive's pages, the "Sync now" button and the other `hera` actions.
 
 No `from __future__ import annotations` here: FastAPI reads the endpoints' annotations at
 runtime, and they use a local alias (`Conn`).
 """
 
 import logging
+import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -17,26 +19,31 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, PackageLoader, select_autoescape
+from starlette.background import BackgroundTask
 
-from hera_analyzer import __version__
+from hera_analyzer import PROJECT_URL, __version__
 from hera_analyzer.analysis import DailyUsage
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
+from hera_analyzer.export import EXPORTS, SOURCES
 from hera_analyzer.jobs import SyncBusyError, SyncJob, SyncRunStore, Trigger
-from hera_analyzer.notify import Notifier, NotifyEvent
+from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, NotifyLevel
 from hera_analyzer.report import WEEKLY_PAGE, YEARLY_PAGE, ReportWriter
+from hera_analyzer.server.actions import ActionResult, ArchiveActions, Upload
 from hera_analyzer.server.dashboard import Dashboard
 from hera_analyzer.server.scheduler import DailyScheduler
 
 log = logging.getLogger(__name__)
 
 UTILITIES = ("electricity", "gas", "water")
+# Hera's own site, linked from every page (marked as external)
+HERA_PORTAL_URL = "https://login.gruppohera.it/"
 FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # requests made every few seconds or minutes by the page and the container's health check:
 # their access-log lines would hide everything else
@@ -161,6 +168,7 @@ class HeraServer:
         if scheduler is None and config.sync_at is not None:
             scheduler = DailyScheduler(self.job, config.sync_at)
         self.scheduler = scheduler
+        self.actions = ArchiveActions(config.data, self.job)
         env = Environment(
             loader=PackageLoader("hera_analyzer.server", "templates"), autoescape=select_autoescape(default=True)
         )
@@ -226,6 +234,11 @@ class HeraServer:
             """Answer the container's health check; no password needed."""
             return {"status": "ok", "version": __version__}
 
+        @app.get("/favicon.ico", include_in_schema=False)
+        def favicon() -> FileResponse:
+            """Serve the icon browsers ask for at this fixed path; no password needed."""
+            return FileResponse(Path(__file__).parent / "static" / "favicon-32.png", media_type="image/png")
+
         self._add_pages(app)
         return app
 
@@ -278,8 +291,8 @@ class HeraServer:
         def sync_now(request: Request, conn: Conn) -> Response:
             """Start a sync run in the background and return the sync box."""
             message = None
-            if self.job.running:
-                message = "A sync is already running."
+            if self.job.busy_with:
+                message = f"Wait: {self.job.busy_with} is running."
             else:
                 threading.Thread(target=self._run_manual, name="hera-sync-now", daemon=True).start()
             return self._sync_box(request, conn, message=message, starting=message is None)
@@ -295,6 +308,138 @@ class HeraServer:
             if page not in (WEEKLY_PAGE, YEARLY_PAGE) or not FOLDER_RE.match(folder) or not path.is_file():
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
             return FileResponse(path, media_type="text/html")
+
+        self._add_actions(app, auth)
+
+    def _add_actions(self, app: FastAPI, auth: list[Any]) -> None:
+        """Add the pages and endpoints of the other `hera` commands: import, reparse, check, report, export."""
+        post = [*auth, Depends(require_same_site)]
+        Conn = Annotated[sqlite3.Connection, Depends(self.db)]  # noqa: N806 (a type alias)
+
+        @app.get("/supplies", response_class=HTMLResponse, dependencies=auth)
+        def supplies(request: Request, conn: Conn) -> Response:
+            """List every supply with its code, and let each be labelled."""
+            return self._page(request, "supplies.j2", supplies=Dashboard(conn, self.report_dir).supplies())
+
+        @app.post("/supplies/{supply_id}/label", response_class=HTMLResponse, dependencies=post)
+        def label(request: Request, supply_id: int, label: Annotated[str, Form()] = "") -> Response:
+            """Set or remove a supply's label, like `hera supplies label`."""
+            return self._act(request, lambda: self.actions.label(supply_id, label))
+
+        @app.post("/checks/run", response_class=HTMLResponse, dependencies=post)
+        def run_checks(request: Request) -> Response:
+            """Run the checks, like `hera check`, and show the new findings."""
+            return self._act(request, self.actions.check, refresh="_findings.j2")
+
+        @app.get("/reports", response_class=HTMLResponse, dependencies=auth)
+        def reports(request: Request, conn: Conn) -> Response:
+            """List the report pages, with a button to write them again."""
+            return self._page(request, "reports.j2", reports=Dashboard(conn, self.report_dir).reports())
+
+        @app.post("/reports/write", response_class=HTMLResponse, dependencies=post)
+        def write_reports(request: Request) -> Response:
+            """Write the reports again, like `hera report`."""
+            return self._act(request, self.actions.report, refresh="_report_list.j2")
+
+        @app.get("/import", response_class=HTMLResponse, dependencies=auth)
+        def import_page(request: Request) -> Response:
+            """Show the upload form and the reparse buttons."""
+            return self._page(request, "import.j2")
+
+        @app.post("/import", response_class=HTMLResponse, dependencies=post)
+        def import_files(request: Request, files: list[UploadFile]) -> Response:
+            """Import uploaded PDFs and ZIP files, like `hera import`."""
+            uploads = [Upload(f.filename or "upload.pdf", f.file) for f in files if f.filename]
+            return self._act(request, lambda: self.actions.import_uploads(uploads))
+
+        @app.post("/reparse", response_class=HTMLResponse, dependencies=post)
+        def reparse(request: Request, everything: Annotated[bool, Form()] = False) -> Response:
+            """Parse archived PDFs again, like `hera reparse [--all]`."""
+            return self._act(request, lambda: self.actions.reparse(everything))
+
+        @app.get("/export", response_class=HTMLResponse, dependencies=auth)
+        def export_page(request: Request) -> Response:
+            """List the downloads: each view as CSV, the PDFs as a ZIP."""
+            return self._page(request, "export.j2", exports=sorted(EXPORTS), sources=SOURCES)
+
+        @app.get("/export/csv/{what}", dependencies=auth)
+        def export_csv(what: str) -> Response:
+            """Download one view as CSV, like `hera export csv`.
+
+            Raises:
+                HTTPException: 404 for an unknown view.
+            """
+            if what not in EXPORTS:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            return Response(
+                self.actions.csv(what),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="hera-{what}.csv"'},
+            )
+
+        @app.get("/export/pdfs", dependencies=auth)
+        def export_pdfs(source: Annotated[str, Query()] = "all") -> FileResponse:
+            """Download the archived PDFs as a ZIP, with the names `hera export pdfs` gives them.
+
+            Raises:
+                HTTPException: 404 for an unknown source.
+            """
+            if source not in SOURCES:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            handle, name = tempfile.mkstemp(prefix="hera-pdfs-", suffix=".zip")
+            os.close(handle)
+            path = Path(name)
+            try:
+                self.actions.pdf_zip(path, source)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            return FileResponse(
+                path,
+                media_type="application/zip",
+                filename=f"hera-bills-{source}.zip",
+                background=BackgroundTask(path.unlink, missing_ok=True),
+            )
+
+        @app.post("/notify/test", response_class=HTMLResponse, dependencies=post)
+        def notify_test(request: Request) -> Response:
+            """Send a test notification, like `hera notify-test`."""
+            return self._act(request, self._notify_test)
+
+    def _notify_test(self) -> ActionResult:
+        """Send a test notification to the configured targets."""
+        if self.config.notifier is None:
+            return ActionResult("Notifications are off: set HERA_NOTIFY_FILE or HERA_NOTIFY.", ok=False)
+        body = "If you can read this, hera's notifications work (sent from the web UI)."
+        try:
+            self.config.notifier.send(
+                Notification(NotifyEvent.BILLS, "hera: test notification", body, NotifyLevel.INFO)
+            )
+        except NotifyError as exc:
+            return ActionResult(f"Test notification not sent: {exc}", ok=False)
+        return ActionResult("Test notification sent.")
+
+    def _act(self, request: Request, action: Callable[[], ActionResult], refresh: str | None = None) -> Response:
+        """Run an action and render its result, plus the part of the page it changed.
+
+        Args:
+            request: The request.
+            action: The action; a running sync or action makes it wait for its turn.
+            refresh: A partial template to re-render in the page (htmx out-of-band swap).
+        """
+        try:
+            result = action()
+        except SyncBusyError as exc:
+            result = ActionResult(f"Not now: {exc}.", ok=False)
+        context: dict[str, Any] = {"result": result, "refresh": refresh}
+        if refresh:
+            database = Database.open(self.config.data.db_path)
+            try:
+                dashboard = Dashboard(database.conn, self.report_dir)
+                context.update(findings=dashboard.findings(), reports=dashboard.reports(), oob=True)
+            finally:
+                database.conn.close()
+        return self.templates.TemplateResponse(request, "_action_result.j2", context)
 
     def _run_manual(self) -> None:
         """Run the job for the "Sync now" button, in its own thread."""
@@ -327,4 +472,8 @@ class HeraServer:
 
     def _page(self, request: Request, template: str, **context: Any) -> Response:
         """Render a full page."""
-        return self.templates.TemplateResponse(request, template, {"version": __version__, **context})
+        return self.templates.TemplateResponse(
+            request,
+            template,
+            {"version": __version__, "project_url": PROJECT_URL, "hera_portal_url": HERA_PORTAL_URL, **context},
+        )

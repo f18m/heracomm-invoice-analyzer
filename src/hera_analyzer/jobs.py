@@ -12,7 +12,8 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -47,7 +48,7 @@ class RunState(StrEnum):
 
 
 class SyncBusyError(RuntimeError):
-    """A sync run is already in progress."""
+    """A sync run, or other work on the archive, is already in progress."""
 
 
 @dataclass(slots=True)
@@ -290,11 +291,39 @@ class SyncJob:
         self.notify_on = notify_on
         self.progress = SyncProgress()
         self._lock = threading.Lock()
+        self._holder: str | None = None
 
     @property
     def running(self) -> bool:
-        """Tell whether a run is in progress."""
-        return self._lock.locked()
+        """Tell whether a sync run is in progress."""
+        return self._holder == "sync"
+
+    @property
+    def busy_with(self) -> str | None:
+        """Return what holds the archive now ("sync", "import", ...), or None."""
+        return self._holder
+
+    @contextmanager
+    def exclusive(self, work: str) -> Iterator[None]:
+        """Hold the archive for other work than a sync (an import, a reparse...).
+
+        The web UI's actions write to the same database and archive as the sync: holding
+        the job's lock keeps them from running at the same time.
+
+        Args:
+            work: What the work is, for people, e.g. "import".
+
+        Raises:
+            SyncBusyError: If a sync or other work holds the archive.
+        """
+        if not self._lock.acquire(blocking=False):
+            raise SyncBusyError(f"{self._holder or 'other work'} is running; try again when it is over")
+        self._holder = work
+        try:
+            yield
+        finally:
+            self._holder = None
+            self._lock.release()
 
     def run(self, trigger: Trigger) -> SyncRunResult:
         """Run one sync and record it.
@@ -309,7 +338,8 @@ class SyncJob:
             SyncBusyError: If a run is already in progress.
         """
         if not self._lock.acquire(blocking=False):
-            raise SyncBusyError("a sync is already running")
+            raise SyncBusyError(f"{self._holder or 'a sync'} is already running")
+        self._holder = "sync"
         try:
             database = Database.open(self.data.db_path)
             try:
@@ -317,6 +347,7 @@ class SyncJob:
             finally:
                 database.conn.close()
         finally:
+            self._holder = None
             self._lock.release()
 
     def _run(self, conn: sqlite3.Connection, trigger: Trigger) -> SyncRunResult:
@@ -351,6 +382,8 @@ class SyncJob:
             self.progress.step("sending the notifications")
         self._notify(notices, result, last_document, new_errors)
         store.finish(result)
+        for line in result.lines:
+            log.info("sync run %d: %s", result.run_id, line)
         log.info("sync run %d finished: %s", result.run_id, result.state)
         return result
 
@@ -408,9 +441,7 @@ class SyncJob:
             result.state = RunState.FAILED
             return
         for number, account in enumerate(accounts, start=1):
-            self.progress.step(
-                f"portal account {account.name} ({number} of {len(accounts)}): signing in, then checking the bills"
-            )
+            self.progress.step(f"syncing portal account {account.name} ({number} of {len(accounts)})")
             try:
                 report = PortalSync(importer, self.client_factory(), observer=self.progress).sync(account)
             except portal.PortalError as exc:

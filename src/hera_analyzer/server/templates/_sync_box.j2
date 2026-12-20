@@ -24,4 +24,6 @@
   <p>Notifications: {% if notify_on %}on {{ notify_on | join(", ") }}{% else %}off (set HERA_NOTIFY_FILE or HERA_NOTIFY){% endif %}.</p>
   <p>{% if next_run %}Next scheduled run: {{ next_run.strftime("%Y-%m-%d %H:%M") }}.{% else %}No daily schedule (set HERA_SYNC_AT).{% endif %}</p>
   <button hx-post="/sync" hx-target="#sync-box" hx-swap="outerHTML" {% if running %}disabled{% endif %}>Sync now</button>
+  {% if notify_on %}<button class="secondary" hx-post="/notify/test" hx-target="#notify-result" hx-swap="innerHTML">Send a test notification</button>{% endif %}
+  <div id="notify-result"></div>
 </section>

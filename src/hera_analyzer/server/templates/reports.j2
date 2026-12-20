@@ -1,0 +1,13 @@
+{% extends "base.j2" %}
+{% block title %}Reports{% endblock %}
+{% block content %}
+<p>The weekly and yearly charts of each supply, as <code>hera report</code> writes them. They are written
+  again at each sync run and import; the button does it now, e.g. after changing a label.</p>
+<p><button hx-post="/reports/write" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="this">Write the reports again</button>
+  <span class="htmx-indicator">writing…</span></p>
+<div id="action-result"></div>
+<section class="box">
+  <h2>Pages</h2>
+  {% include "_report_list.j2" %}
+</section>
+{% endblock %}

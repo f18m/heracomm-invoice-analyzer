@@ -74,9 +74,10 @@ def test_portal_run_progress_is_followed_and_logged(hera_portal, conn, data, tmp
     assert (progress.bills_listed, progress.bills_checked, progress.downloaded, progress.failed) == (4, 4, 1, 0)
     assert progress.size_bytes > 0 and progress.percent == 100
     log = caplog.text
-    assert "portal account default (1 of 1): signing in, then checking the bills" in log
+    assert "syncing portal account default (1 of 1)" in log
     assert "4 bill(s) listed" in log
     assert "downloaded the bill of" in log
+    assert "portal account default: 4 bill(s) listed, 1 downloaded" in log  # the run's summary too
 
 
 def test_progress_counts_downloads_size_and_speed():
@@ -118,16 +119,26 @@ def _refusing_client():
     return portal.PortalClient(lambda method, url, headers, body: portal.Response(401, {}, b"{}"))
 
 
-def test_a_second_run_while_one_runs_is_refused(data):
-    """Refuse to start a run while another one holds the lock."""
+def test_a_run_while_other_work_holds_the_archive_is_refused(data):
+    """Refuse to start a run, or other work, while the archive is held; free it afterwards."""
     job = SyncJob(data)
-    job._lock.acquire()
-    try:
-        assert job.running
-        with pytest.raises(SyncBusyError):
+    with job.exclusive("import"):
+        assert job.busy_with == "import" and not job.running
+        with pytest.raises(SyncBusyError, match="import is already running"):
             job.run(Trigger.MANUAL)
-    finally:
-        job._lock.release()
+        with pytest.raises(SyncBusyError, match="import is running"), job.exclusive("reparse"):
+            pass
+    assert job.busy_with is None
+
+
+def test_running_is_true_only_during_a_sync_run(data, no_portal):
+    """Say a sync is running while its steps run, and not afterwards."""
+    job = SyncJob(data)
+    seen = []
+    job.progress.step = lambda text: seen.append((text, job.running, job.busy_with))
+    job.run(Trigger.MANUAL)
+    assert seen and all(running and holder == "sync" for _, running, holder in seen)
+    assert not job.running and job.busy_with is None
 
 
 def test_runs_left_running_are_closed(conn):

@@ -1,0 +1,21 @@
+{% extends "base.j2" %}
+{% block title %}Export{% endblock %}
+{% block content %}
+<section class="box">
+  <h2>Data as CSV</h2>
+  <p>Each view of the database as a CSV file, for spreadsheets, as <code>hera export csv</code> writes it.</p>
+  <ul class="columns">
+    {% for what in exports %}<li><a href="/export/csv/{{ what }}" download>{{ what }}.csv</a></li>{% endfor %}
+  </ul>
+</section>
+<section class="box">
+  <h2>Bills as PDF</h2>
+  <p>The archived bills in a ZIP file, named like <code>2025-03-10_electricity-gas_casa.pdf</code> (issue date,
+    utilities, supply labels), as <code>hera export pdfs</code> names them.</p>
+  <ul>
+    {% for source in sources %}
+    <li><a href="/export/pdfs?source={{ source }}" download>{{ {"all": "all bills", "portal": "bills downloaded from the portal", "folder": "bills imported from files"}[source] }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

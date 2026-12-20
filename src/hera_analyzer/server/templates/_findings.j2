@@ -1,0 +1,14 @@
+<div id="findings" {% if oob %}hx-swap-oob="true"{% endif %}>
+{% if findings %}
+<table>
+  <thead><tr><th>Severity</th><th>Check</th><th>Finding</th></tr></thead>
+  <tbody>
+  {% for f in findings %}
+    <tr><td><span class="badge {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.check_name }}</td><td>{{ f.message }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No findings.</p>
+{% endif %}
+</div>

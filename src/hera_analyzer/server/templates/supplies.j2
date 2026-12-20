@@ -1,0 +1,31 @@
+{% extends "base.j2" %}
+{% block title %}Supplies{% endblock %}
+{% block content %}
+<p>The supplies (meter points) found in the bills, as <code>hera supplies</code> lists them. A label is a
+  name shown instead of the code everywhere, in the reports and the exported PDFs' names too.</p>
+<div id="action-result"></div>
+{% if supplies %}
+<table>
+  <thead><tr><th>Utility</th><th>Code</th><th>Label</th><th>From</th><th>To</th><th class="num">Periods</th></tr></thead>
+  <tbody>
+  {% for s in supplies %}
+    <tr>
+      <td>{{ s.utility }}</td>
+      <td>{{ s.code or "(unidentified)" }}</td>
+      <td>
+        <form class="inline" hx-post="/supplies/{{ s.supply_id }}/label" hx-target="#action-result" hx-swap="outerHTML">
+          <input name="label" value="{{ s.label or '' }}" placeholder="e.g. Casa" maxlength="60" aria-label="label of {{ s.code or 'this supply' }}">
+          <button type="submit" hx-disabled-elt="this">Save</button>
+        </form>
+      </td>
+      <td>{{ s.first_day or "-" }}</td>
+      <td>{{ s.last_day or "-" }}</td>
+      <td class="num">{{ s.periods }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No supplies yet: import some bills first.</p>
+{% endif %}
+{% endblock %}
