@@ -1,5 +1,5 @@
-# hera: `hera serve` (web UI + daily sync) for a NAS or home server.
-# Build: docker build -t hera .   Run: see compose.yaml and README.md ("Docker").
+# hera: `hera serve`, the self-hosted web application (web UI + daily sync).
+# Build: docker build -t hera .   Run: see compose.yaml (users) and compose.dev.yaml (development).
 
 FROM python:3.13-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv

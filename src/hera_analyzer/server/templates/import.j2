@@ -1,6 +1,7 @@
 {% extends "base.j2" %}
 {% block title %}Import{% endblock %}
 {% block content %}
+<div id="action-result"></div>
 <section class="box">
   <h2>Import bills</h2>
   <p>Bill PDFs, or ZIP files of them, as <code>hera import</code> takes them. Bills already imported are
@@ -21,5 +22,4 @@
     <span class="htmx-indicator">parsing…</span>
   </form>
 </section>
-<div id="action-result"></div>
 {% endblock %}

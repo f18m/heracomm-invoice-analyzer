@@ -14,15 +14,18 @@ supply apart: every bill is filed under its meter point, the POD for electricity
 for gas, and for water (which has neither) its contract code, so several homes or contracts
 can share one database. The waste (TARI) bill printed after a water bill is not read.
 
+Use it in either of two ways, on the same data:
+
+- **A command-line tool**, `hera`: import, check, report and export a collection of bills.
+  Every step is a plain command with readable output and a SQLite database behind it, so a
+  person or an AI agent can keep the collection organised and answer questions from it.
+- **A self-hosted web application**, `hera serve`, running on your computer or on a home
+  server: it downloads new bills from Hera's portal every day, and its [web UI](#web-application)
+  does what the command line does. With Docker Compose it comes with
+  [notifications](#notifications) and [Grafana dashboards](#grafana).
+
 > [!IMPORTANT]
 > This project is an independent work and is not associated with, sponsored by, or connected to the HERA company in any manner. HERA and all related trademarks, product names, and device names are trademarks or registered trademarks of HERA and remain the exclusive property of HERA.
-
-
-## Agent policy
-
-How to write code for this repository (object-oriented Python, Google-style docstrings, types,
-tests) and what automated agents may run without asking are in [AGENTS.md](AGENTS.md).
-`make lint` runs ruff and mypy; `make test` runs the tests.
 
 ## Install
 
@@ -32,24 +35,31 @@ Pick one of these:
 
   ```
   pip install heracomm-invoice-analyzer             # the hera command line
-  pip install 'heracomm-invoice-analyzer[server]'   # the same, plus the frontend (hera serve)
+  pip install 'heracomm-invoice-analyzer[server]'   # the same, plus the web application (hera serve)
   ```
 
-- **Docker Compose**, on a NAS or home server: the [frontend](#frontend) with a daily sync
-  of your bills, notifications and Grafana dashboards. The image (`ghcr.io/f18m/heracomm-invoice-analyzer`, amd64
-  and arm64) is published by this repository:
+- **Docker Compose**: the web application with its daily sync, notifications and Grafana, on
+  any machine with Docker, e.g. a home server or a NAS. Each
+  [release](https://github.com/f18m/heracomm-invoice-analyzer/releases) has a
+  `hera-compose.tar.gz` with `compose.yaml`, `example.env` and Grafana's dashboards; the image
+  (`ghcr.io/f18m/heracomm-invoice-analyzer`, amd64 and arm64) is published by this repository:
 
   ```
-  git clone https://github.com/f18m/heracomm-invoice-analyzer.git && cd heracomm-invoice-analyzer
-  mkdir -p data inbox secrets grafana            # owned by uid 1000, or change `user:` in compose.yaml
+  mkdir hera && cd hera
+  curl -fsSL https://github.com/f18m/heracomm-invoice-analyzer/releases/latest/download/hera-compose.tar.gz | tar xz
+  cp example.env .env                            # your settings, e.g. HERA_EMAIL; see the comments
+  mkdir -p data inbox secrets grafana            # owned by uid 1000, or set HERA_UID in .env
   printf '%s' 'a-long-ui-password' > secrets/ui_password
   printf '%s' 'your-hera-password' > secrets/hera_password
   echo 'ntfy://your-topic' > secrets/notify       # where to notify (see Notifications); empty: none
-  # set HERA_EMAIL in compose.yaml, or write data/portal.toml for several accounts
-  docker compose up -d                           # frontend on :8080, Grafana on :3000
+  docker compose up -d                           # web UI on :8080, Grafana on :3000
   ```
 
-To work on the code, see [Development](#development).
+  To upgrade, extract the new release's bundle in the same folder and run `docker compose up -d`:
+  it replaces `compose.yaml`, `example.env` and the dashboards, never `.env`, `secrets/` or your data.
+
+Every setting, and the syntax of `portal.toml` for several Hera accounts, is in
+[docs/configuration.md](docs/configuration.md). To work on the code, see [Development](#development).
 
 ## Use
 
@@ -116,7 +126,8 @@ hera portal sync               # download the missing bills and import them
   password_env = "HERA_PASSWORD_MARE"
   ```
 
-  `--account casa` limits either command to one of them.
+  `--account casa` limits either command to one of them. All the keys and more examples are
+  in [docs/configuration.md](docs/configuration.md#portaltoml-several-hera-accounts).
 - **What is downloaded.** Bills for electricity, gas and water. Waste (TARI) and other services
   are listed but skipped. A bill you already imported from a file is recognised (same POD/PDR, or
   contract code for water, and issue date within 7 days; the codes come from the portal's
@@ -140,19 +151,20 @@ It talks to the JSON API behind the portal (`myhera.gruppohera.it/api`, the one 
 uses), with the same calls the portal's web page makes, and only reads. Hera does not document
 it: if Hera changes it, the command says which step broke.
 
-## Frontend
+## Web application
 
-`hera serve` (what the Docker image runs) is a small web frontend to the database. It keeps
-the archive up to date on its own: every day at `--sync-at`, and whenever you press
-**Sync now**, it
+`hera serve` (what the Docker image runs) is a web UI to the archive that does what the
+command line does, and keeps the archive up to date on its own: every day at `--sync-at`,
+and whenever you press **Sync now**, it
 
 1. imports the new PDFs dropped in the inbox folder (`--inbox`), if you set one;
 2. downloads the new bills from the [Hera portal](#hera-portal), for every account;
 3. rebuilds the daily usage, runs the checks and rewrites the reports.
 
 **Overview.** Whether the last sync worked and what it brought in, when the next one runs,
-the check counts, your supplies and their reports. Press **Sync now** to sync right away;
-the box updates by itself until the run is over.
+the check counts, your supplies and their reports. Press **Sync now** to sync right away:
+while it runs, the box shows the current step, a progress bar of the bills checked, and how
+many bills were downloaded, their size and the download speed.
 
 ![Overview page](docs/screenshots/overview.png)
 
@@ -161,39 +173,42 @@ filtered by utility or supply (code or label). Periods of cancelled bills are st
 
 ![Periods page](docs/screenshots/periods.png)
 
-**Checks.** What `hera check` found after the last sync: gaps between bills, overlaps,
-misread values, prices out of line.
+**Supplies.** The supplies with their codes; give each a label (e.g. "Casa"), shown instead
+of the code everywhere (`hera supplies label`).
+
+**Checks.** What `hera check` found: gaps between bills, overlaps, misread values, prices out
+of line. **Run the checks now** runs them again.
 
 ![Checks page](docs/screenshots/checks.png)
 
 **Reports.** The weekly and yearly charts of `hera report` for each supply: consumption per
 week with the daily average, cost and how much of the year the bills cover.
+**Write the reports again** rewrites them, e.g. after changing a label.
 
 ![Weekly report](docs/screenshots/report-weekly.png)
 
+**Import.** Upload bill PDFs or ZIP files of them (`hera import`); **Parse again** reads the
+archive again with the current parsers (`hera reparse`), as the Checks page asks after an upgrade.
+
+![Import page](docs/screenshots/import.png)
+
+**Export.** Each view of the database as CSV (`hera export csv`), and the archived bills as a
+ZIP with readable names (`hera export pdfs`).
+
 **Sync runs.** The history of the syncs, scheduled or manual, with what each one did and
-why it failed, if it did.
+why it failed, if it did. The server's log has the same, step by step.
 
-The frontend only reads the database: bills are changed only by the sync. The screenshots
-show made-up bills.
-
-| Setting | Option | Environment |
-|---|---|---|
-| listen address and port | `--host`, `--port` | `HERA_HOST` (default `127.0.0.1`), `HERA_PORT` (default `8080`) |
-| daily sync, local time | `--sync-at 06:30` | `HERA_SYNC_AT`; unset: no daily sync |
-| inbox folder | `--inbox DIR` | `HERA_INBOX` |
-| password | | `HERA_UI_PASSWORD_FILE` (e.g. a Docker secret), else `HERA_UI_PASSWORD` |
-| notification targets | | `HERA_NOTIFY_FILE` (e.g. a Docker secret), else `HERA_NOTIFY` |
-| what to notify | | `HERA_NOTIFY_ON`: some of `failure,errors,bills` (default: all) |
+The screenshots show made-up bills. The settings (listen address, schedule, inbox, password,
+notifications) are in [docs/configuration.md](docs/configuration.md#web-application-hera-serve).
 
 - **Password.** The browser asks for it (any user name). Without one, `hera serve` only
-  listens on `127.0.0.1`. The frontend uses plain HTTP: reach it over your LAN or a VPN,
-  don't expose it to the internet.
-- **Docker Compose.** `compose.yaml` runs the frontend and Grafana. `TZ` sets the time zone
-  of the daily sync. `secrets/`, `inbox/` and `grafana/` are git-ignored, like `data/`.
-  `docker compose build` builds the image on the NAS instead of pulling it.
-- **Image tags.** `:latest` is the newest commit on main; pin `:<version>` (a release) or
-  `:sha-<commit>` for a fixed build.
+  listens on `127.0.0.1`. Behind a reverse proxy that does HTTPS and the login, set
+  `HERA_UI_AUTH=off`. The UI itself is plain HTTP: reach it over your LAN or a VPN, don't
+  expose it to the internet.
+- **Actions take turns.** An import, reparse or check started from the UI waits for a running
+  sync to end (and the other way round), since they write to the same database.
+- **Image tags.** `:latest` is the newest commit on main, `:<version>` a release (the one the
+  release bundle's `compose.yaml` uses), `:sha-<commit>` a fixed build.
 
 ### Notifications
 
@@ -213,7 +228,8 @@ tgram://123456:bot-token/987654              # Telegram bot and chat
 mailtos://user:app-password@gmail.com        # e-mail
 ```
 
-`hera notify-test` sends a test message to them. `hera serve` reads them when it starts:
+`hera notify-test`, or the button in the sync box, sends a test message to them. `hera serve`
+reads them when it starts:
 restart it (`docker compose restart hera`) after changing them. A notification that can't
 be sent is noted in the sync run, which still succeeds. Messages never carry a supply code
 (POD, PDR, contract number), since the services are third parties: a supply is named by its
@@ -228,7 +244,8 @@ average), weekly cost, price per unit and yearly totals, and a yearly table of e
 
 ![Grafana dashboard](docs/screenshots/grafana.png)
 
-The dashboard is provisioned from `docker/grafana/provisioning/` and is read-only: to change
+The dashboard is provisioned from `docker/grafana/provisioning/` (also in the release
+bundle) and is read-only: to change
 it, save a copy ("Save as") and edit that. To build your own panels, query the
 [views](#reading-the-database-eg-from-grafana); time columns must be unix seconds, e.g.
 `CAST(strftime('%s', week_start) AS INTEGER) AS time`. Grafana reads `hera.db` through the
@@ -287,6 +304,19 @@ make test          # same as: uv run --locked pytest
 make lint          # ruff and mypy
 ```
 
+How to write code for this repository (object-oriented Python, Google-style docstrings, types,
+tests) and what automated agents may run without asking are in [AGENTS.md](AGENTS.md); it
+applies to people and coding agents alike. A change is ready when `make lint` and `make test`
+pass.
+
+`compose.dev.yaml` builds the image from your checkout and runs it with Grafana, on
+throw-away folders under `dev/`, reachable from this machine only and with no password:
+
+```
+mkdir -p dev/data dev/inbox dev/grafana        # put some PDFs in dev/inbox
+docker compose -f compose.dev.yaml up --build  # web UI on http://127.0.0.1:8080, Grafana on :3000
+```
+
 The schema lives in `src/hera_analyzer/migrations/` as numbered SQL files; add a new file to
 change it, never edit an applied one. Tests build their own PDFs from hand-written bill text,
 so they need no real bills.
@@ -294,5 +324,7 @@ so they need no real bills.
 The version comes from the git tags (setuptools-scm): there is no version number to edit. To
 release, tag a commit on main with the bare version, e.g. `git tag 0.9.0 && git push origin
 0.9.0`; the tag build publishes the package to PyPI and the image as
-`ghcr.io/f18m/heracomm-invoice-analyzer:0.9.0`. Commits after a tag get development versions
-such as `0.9.1.dev3+g1a2b3c4`, shown by `hera --version` and the web UI.
+`ghcr.io/f18m/heracomm-invoice-analyzer:0.9.0`. Publishing the GitHub release then attaches
+the Docker Compose bundle (`make compose-bundle VERSION=0.9.0` builds it locally). Commits
+after a tag get development versions such as `0.9.1.dev3+g1a2b3c4`, shown by `hera --version`
+and the web UI.

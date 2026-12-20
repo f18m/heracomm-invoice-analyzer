@@ -210,7 +210,8 @@ class ServeCommand(Command):
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         if auth_off:
             logging.getLogger(__name__).warning(
-                "HERA_UI_AUTH=off: the web UI asks for no password; keep it behind a reverse proxy that does"
+                "HERA_UI_AUTH=off: the web UI asks for no password; let only a reverse proxy that does the"
+                " authentication reach it"
             )
         inbox = Path(args.inbox) if args.inbox else None
         config = ServerConfig(data, password, args.sync_at, inbox, notifier, settings.events)
