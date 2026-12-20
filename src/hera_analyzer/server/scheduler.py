@@ -65,7 +65,7 @@ class DailyScheduler:
         """Wait for each scheduled time and run the job, until stopped."""
         while not self._stop.is_set():
             wait = (self.next_run - self.now()).total_seconds()
-            # wake up at least hourly, so a changed clock (e.g. after the NAS sleeps) is noticed
+            # wake up at least hourly, so a changed clock (e.g. after the machine sleeps) is noticed
             if self._stop.wait(timeout=min(max(wait, 0), 3600)):
                 return
             if wait > 3600:

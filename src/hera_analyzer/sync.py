@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
+from typing import Protocol
 
 from hera_analyzer.importer import Importer, RunOutcome, utc_now
 from hera_analyzer.models import DocumentSource
@@ -55,6 +56,24 @@ class SyncAction(StrEnum):
     FAILED = "failed"
 
 
+def human_size(size: float) -> str:
+    """Format a byte count for people.
+
+    Args:
+        size: The bytes, e.g. 1234567.
+
+    Returns:
+        E.g. "1.2 MB"; plain bytes below 1 KB ("512 B").
+    """
+    if size < 1000:
+        return f"{size:.0f} B"
+    for unit in ("KB", "MB"):
+        size /= 1000
+        if size < 1000:
+            return f"{size:.1f} {unit}"
+    return f"{size / 1000:.1f} GB"
+
+
 @dataclass(frozen=True, slots=True)
 class Download:
     """A bill downloaded, or to download in a dry run.
@@ -64,12 +83,29 @@ class Download:
         services: The service types billed.
         periods: Billed periods read from it; None when it failed or was not attempted.
         message: Why it failed; in a dry run, why no imported bill matched.
+        size_bytes: The PDF's size; None when it failed or was not attempted.
+        seconds: How long the download took; None when it was not attempted.
     """
 
     issued: date | None
     services: tuple[str, ...]
     periods: int | None = None
     message: str | None = None
+    size_bytes: int | None = None
+    seconds: float | None = None
+
+
+class SyncObserver(Protocol):
+    """Follows a sync as it goes, e.g. to show its progress."""
+
+    def bills_listed(self, count: int) -> None:
+        """Note that a customer profile listed this many bills."""
+
+    def bill_checked(self) -> None:
+        """Note that one listed bill was handled (known, matched, downloaded...)."""
+
+    def bill_downloaded(self, download: Download) -> None:
+        """Note one download, done or failed."""
 
 
 @dataclass(slots=True)
@@ -333,6 +369,8 @@ class PortalSync:
         pause: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         on_download: Callable[[Download], None] | None = None,
+        observer: SyncObserver | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Sync through this client into this importer's database.
 
@@ -342,6 +380,8 @@ class PortalSync:
             pause: Seconds between two downloads (default: PAUSE_S).
             sleep: Waits; tests pass a fake.
             on_download: Called after each download, e.g. to print progress.
+            observer: Told about each listing, bill and download, e.g. for a progress bar.
+            clock: Times the downloads; tests pass a fake.
         """
         self.importer = importer
         self.client = client
@@ -349,6 +389,8 @@ class PortalSync:
         self.pause = PAUSE_S if pause is None else pause
         self.sleep = sleep
         self.on_download = on_download
+        self.observer = observer
+        self.clock = clock
         self._downloaded_before = False
 
     def sync(self, account: Account, *, dry_run: bool = False) -> SyncReport:
@@ -382,6 +424,8 @@ class PortalSync:
         for profile in profiles:
             profile_id = str(profile.get("id", ""))
             bills, _ = client.bills(profile_id)
+            if self.observer:
+                self.observer.bills_listed(len(bills))
             codes_by_contract = contract_codes(client.contracts(profile_id))
             for listed in bills:
                 bill = listed
@@ -402,6 +446,8 @@ class PortalSync:
                     matcher.take(outcome.document_id)
                 if not dry_run:
                     self.store.record(account.name, profile_id, bill, outcome)
+                if self.observer:
+                    self.observer.bill_checked()
         return report
 
     def _handle(
@@ -427,29 +473,34 @@ class PortalSync:
         if self._downloaded_before and self.pause:
             self.sleep(self.pause)
         self._downloaded_before = True
-        outcome, runs = self._download(profile_id, bill)
+        started = self.clock()
+        outcome, runs, size = self._download(profile_id, bill)
         report.runs.extend(runs)
         done = Download(
             bill.issued,
             bill.services,
             sum(r.periods for r in runs) if outcome.action != SyncAction.FAILED else None,
             outcome.message,
+            size,
+            self.clock() - started,
         )
         report.downloads.append(done)
         if self.on_download:
             self.on_download(done)
+        if self.observer:
+            self.observer.bill_downloaded(done)
         return outcome
 
-    def _download(self, profile_id: str, bill: Bill) -> tuple[Outcome, list[RunOutcome]]:
+    def _download(self, profile_id: str, bill: Bill) -> tuple[Outcome, list[RunOutcome], int | None]:
         """Fetch and import one bundle's PDF.
 
         Returns:
-            The outcome, and the parser runs on the PDF.
+            The outcome, the parser runs on the PDF, and the PDF's size (None if the download failed).
         """
         try:
             content, suggested = self.client.bill_pdf(profile_id, bill)
         except PortalError as exc:
-            return Outcome(SyncAction.FAILED, SyncAction.FAILED, str(exc)), []
+            return Outcome(SyncAction.FAILED, SyncAction.FAILED, str(exc)), [], None
         name = suggested or f"hera_{bill.issued.isoformat() if bill.issued else 'undated'}.pdf"
         if not name.lower().endswith(".pdf"):
             name += ".pdf"
@@ -458,5 +509,6 @@ class PortalSync:
             path.write_bytes(content)
             document_id, runs = self.importer.import_file(path, source=DocumentSource.PORTAL, name=name)
         if runs is None:  # the very same file was imported before
-            return Outcome(SyncAction.MATCHED, SyncAction.MATCHED, "same file as one already imported", document_id), []
-        return Outcome(SyncAction.DOWNLOADED, SyncAction.DOWNLOADED, None, document_id), runs
+            outcome = Outcome(SyncAction.MATCHED, SyncAction.MATCHED, "same file as one already imported", document_id)
+            return outcome, [], len(content)
+        return Outcome(SyncAction.DOWNLOADED, SyncAction.DOWNLOADED, None, document_id), runs, len(content)

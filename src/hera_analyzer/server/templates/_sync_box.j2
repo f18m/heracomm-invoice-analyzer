@@ -3,7 +3,16 @@
   <h2>Sync</h2>
   {% if message %}<p class="note">{{ message }}</p>{% endif %}
   {% if running %}
-    <p><span class="badge running">running</span> importing the inbox and syncing the portal…</p>
+    {% if progress %}
+    <p><span class="badge running">running</span> {{ progress.step }}… <span class="muted">({{ progress.elapsed_s | round | int }} s)</span></p>
+    {% if progress.bills_listed %}
+    <p><progress value="{{ progress.bills_checked }}" max="{{ progress.bills_listed }}">{{ progress.percent }}%</progress>
+      {{ progress.bills_checked }} of {{ progress.bills_listed }} bill(s) checked</p>
+    {% endif %}
+    <p>{{ progress.downloaded }} downloaded ({{ progress.size }}{% if progress.speed %}, {{ progress.speed }}{% endif %}){% if progress.failed %}, <strong>{{ progress.failed }} failed</strong>{% endif %}.</p>
+    {% else %}
+    <p><span class="badge running">running</span> starting…</p>
+    {% endif %}
   {% elif last %}
     <p>Last run <span class="badge {{ last.status }}">{{ last.status }}</span>
       started {{ last.started_at | local_time }} ({{ last.trigger }}{% if last.duration_s is not none %}, {{ last.duration_s }} s{% endif %}):
@@ -15,4 +24,6 @@
   <p>Notifications: {% if notify_on %}on {{ notify_on | join(", ") }}{% else %}off (set HERA_NOTIFY_FILE or HERA_NOTIFY){% endif %}.</p>
   <p>{% if next_run %}Next scheduled run: {{ next_run.strftime("%Y-%m-%d %H:%M") }}.{% else %}No daily schedule (set HERA_SYNC_AT).{% endif %}</p>
   <button hx-post="/sync" hx-target="#sync-box" hx-swap="outerHTML" {% if running %}disabled{% endif %}>Sync now</button>
+  {% if notify_on %}<button class="secondary" hx-post="/notify/test" hx-target="#notify-result" hx-swap="innerHTML">Send a test notification</button>{% endif %}
+  <div id="notify-result"></div>
 </section>

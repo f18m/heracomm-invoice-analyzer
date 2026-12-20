@@ -1,0 +1,5 @@
+{# shown at the bottom of every report page: what wrote it, when, and where it comes from #}
+    <footer class="report-footer">
+        Generato da <a href="{{ project_url | e }}">hera</a> {{ version | e }} il {{ generated_at | e }}
+        &middot; <a href="{{ project_url | e }}">{{ project_url | replace("https://", "") | e }}</a>
+    </footer>

@@ -3,23 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}hera{% endblock %} · hera</title>
+  <title>{% block title %}hera{% endblock %} · HERA Invoice Analyzer</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js"></script>
 </head>
 <body>
   <header>
-    <strong>hera</strong>
+    <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="28" height="28"> HERA Invoice Analyzer</a>
     <nav>
       <a href="/">Overview</a>
       <a href="/periods">Periods</a>
+      <a href="/supplies">Supplies</a>
       <a href="/checks">Checks</a>
+      <a href="/reports">Reports</a>
+      <a href="/import">Import</a>
+      <a href="/export">Export</a>
       <a href="/syncs">Sync runs</a>
     </nav>
+    <a class="external" href="{{ hera_portal_url }}" target="_blank" rel="noopener noreferrer"
+       title="Hera's customer portal: an external website, opens in a new tab">Hera portal<span aria-hidden="true"> ↗</span><span class="visually-hidden"> (external website)</span></a>
   </header>
   <main>
     {% block content %}{% endblock %}
   </main>
-  <footer>hera {{ version }}</footer>
+  <footer>hera {{ version }} · <a href="{{ project_url }}">source code</a> · an independent project, not affiliated with Hera</footer>
 </body>
 </html>

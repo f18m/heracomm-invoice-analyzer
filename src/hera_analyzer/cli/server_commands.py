@@ -49,6 +49,27 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def ui_auth_off(environ: Mapping[str, str]) -> bool:
+    """Tell whether HERA_UI_AUTH turns the UI password off.
+
+    Behind a reverse proxy that does TLS and authentication, a second password in the app
+    is only in the way.
+
+    Args:
+        environ: The environment.
+
+    Returns:
+        True for HERA_UI_AUTH=off; False for "password" or unset (the default).
+
+    Raises:
+        ValueError: For any other value.
+    """
+    value = environ.get("HERA_UI_AUTH", "password").strip().lower() or "password"
+    if value not in ("password", "off"):
+        raise ValueError(f"HERA_UI_AUTH must be 'password' or 'off', not {value!r}")
+    return value == "off"
+
+
 def ui_password(environ: Mapping[str, str]) -> str | None:
     """Read the UI password: HERA_UI_PASSWORD_FILE (e.g. a Docker secret), else HERA_UI_PASSWORD.
 
@@ -128,9 +149,11 @@ class ServeCommand(Command):
     help = "Serve the web UI and run the sync daily (needs the server extra)."
     description = (
         "Serve a small web UI (supplies, periods, checks, reports, sync runs) with a 'Sync now' "
-        "button, and run the sync every day at --sync-at: import the inbox folder's new PDFs, then "
-        "the portal sync of every account. The UI asks for the password in HERA_UI_PASSWORD_FILE "
-        "or HERA_UI_PASSWORD; without one it only listens on this machine (127.0.0.1)."
+        "button and the other hera actions (import, reparse, check, report, export), and run the "
+        "sync every day at --sync-at: import the inbox folder's new PDFs, then the portal sync of "
+        "every account. The UI asks for the password in HERA_UI_PASSWORD_FILE or HERA_UI_PASSWORD; "
+        "without one it only listens on this machine (127.0.0.1), unless HERA_UI_AUTH=off (for a "
+        "reverse proxy that does the authentication)."
     )
 
     def __init__(self, environ: Mapping[str, str] | None = None) -> None:
@@ -159,13 +182,15 @@ class ServeCommand(Command):
     def run(self, args: argparse.Namespace, data: DataDir) -> int:
         """Run the server until stopped; see Command.run."""
         try:
-            password = ui_password(self.environ)
+            auth_off = ui_auth_off(self.environ)
+            password = None if auth_off else ui_password(self.environ)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if password is None and not is_loopback(args.host):
+        if password is None and not auth_off and not is_loopback(args.host):
             print(
-                f"error: listening on {args.host} needs a UI password: set HERA_UI_PASSWORD_FILE or HERA_UI_PASSWORD",
+                f"error: listening on {args.host} needs a UI password: set HERA_UI_PASSWORD_FILE or HERA_UI_PASSWORD"
+                " (or HERA_UI_AUTH=off behind a reverse proxy that does the authentication)",
                 file=sys.stderr,
             )
             return 2
@@ -183,6 +208,11 @@ class ServeCommand(Command):
             print(f"error: {exc}", file=sys.stderr)
             return 2
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        if auth_off:
+            logging.getLogger(__name__).warning(
+                "HERA_UI_AUTH=off: the web UI asks for no password; let only a reverse proxy that does the"
+                " authentication reach it"
+            )
         inbox = Path(args.inbox) if args.inbox else None
         config = ServerConfig(data, password, args.sync_at, inbox, notifier, settings.events)
         uvicorn.run(HeraServer(config).app(), host=args.host, port=args.port, log_level="info", server_header=False)

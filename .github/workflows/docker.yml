@@ -1,6 +1,6 @@
 name: docker
 
-# Builds the `hera serve` image for amd64 and arm64 (most NAS) and pushes it to GHCR:
+# Builds the `hera serve` image for amd64 and arm64 and pushes it to GHCR:
 # :latest, :main and :sha-<commit> from every commit on main; :<version> from a version tag
 # (a tag never moves :latest, so it always follows main).
 # Pull requests only build it.

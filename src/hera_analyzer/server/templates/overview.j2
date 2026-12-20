@@ -32,22 +32,12 @@
     </tbody>
   </table>
   {% else %}
-  <p>No bills yet. Put PDFs in the inbox folder, or set up the portal accounts, then press "Sync now".</p>
+  <p>No bills yet. <a href="/import">Import some PDFs</a>, put them in the inbox folder, or set up the portal accounts, then press "Sync now".</p>
   {% endif %}
 </section>
 
 <section class="box">
   <h2>Reports</h2>
-  {% if reports %}
-  <ul>
-    {% for r in reports %}
-    <li>{{ r.label }}:
-      {% for page in r.pages %}<a href="/reports/{{ r.folder }}/{{ page }}">{{ "weekly" if "settimanali" in page else "yearly" }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p>No reports yet: they are written at each sync run.</p>
-  {% endif %}
+  {% include "_report_list.j2" %}
 </section>
 {% endblock %}

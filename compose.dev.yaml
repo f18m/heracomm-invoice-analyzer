@@ -1,0 +1,40 @@
+# hera for development: builds the image from this checkout and runs it with Grafana on
+# throw-away folders under ./dev (git-ignored), reachable from this machine only, with no
+# UI password and no portal account. Users run compose.yaml instead.
+#
+#   mkdir -p dev/data dev/inbox dev/grafana        # put some PDFs in dev/inbox
+#   docker compose -f compose.dev.yaml up --build  # UI on http://127.0.0.1:8080, Grafana on :3000
+#
+# To try the portal sync, write dev/data/portal.toml (see docs/configuration.md) with a
+# password_file inside dev/data. Grafana reads the provisioning straight from this checkout.
+
+name: hera-dev
+
+services:
+  hera:
+    build: .
+    image: hera:dev
+    user: "${HERA_UID:-1000}:${HERA_GID:-1000}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+      HERA_INBOX: /inbox
+      HERA_UI_AUTH: "off"                 # only reachable from this machine (127.0.0.1)
+      HERA_NOTIFY: ${HERA_NOTIFY:-}       # e.g. HERA_NOTIFY=json://host.docker.internal:18099/ to watch them
+    volumes:
+      - ./dev/data:/data
+      - ./dev/inbox:/inbox:ro
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    user: "${HERA_UID:-1000}:${HERA_GID:-1000}"
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+      GF_PLUGINS_PREINSTALL: frser-sqlite-datasource
+    volumes:
+      - ./dev/grafana:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./dev/data:/var/lib/hera

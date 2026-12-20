@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, PackageLoader
+
+from hera_analyzer import PROJECT_URL, __version__
 
 WEEKLY_PAGE = "consumi_settimanali.html"
 YEARLY_PAGE = "consumi_annuali.html"
@@ -25,15 +29,22 @@ def round_eur(value: float | None) -> float | None:
 class ReportWriter:
     """Writes the weekly and yearly HTML pages of each supply."""
 
-    def __init__(self, conn: sqlite3.Connection, env: Environment | None = None) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        env: Environment | None = None,
+        now: Callable[[], datetime] = datetime.now,
+    ) -> None:
         """Read from this database.
 
         Args:
             conn: The database connection (daily_usage must be up to date).
             env: The Jinja2 environment (default: the package's templates).
+            now: The clock, for the time printed in each page's footer; tests pass a fake.
         """
         self.conn = conn
         self.env = env or Environment(loader=PackageLoader("hera_analyzer", "templates"), autoescape=False)
+        self.now = now
 
     def weekly_data(self, supply_id: int) -> dict[str, dict[str, list[Any]]]:
         """Return, per year, the weeks with data, in the shape the weekly template expects."""
@@ -113,6 +124,12 @@ class ReportWriter:
             The pages written.
         """
         written = []
+        # every page says which hera wrote it and when (local time), with a link to the project
+        footer = {
+            "version": __version__,
+            "generated_at": self.now().astimezone().strftime("%Y-%m-%d %H:%M %Z").strip(),
+            "project_url": PROJECT_URL,
+        }
         for s in self.supplies(utility, supply):
             folder = out_dir / self.folder_name(s)
             folder.mkdir(parents=True, exist_ok=True)
@@ -121,7 +138,7 @@ class ReportWriter:
             ).fetchone()[0]
             # the title lands in HTML and JavaScript strings: keep a label from breaking out of them
             title = re.sub(r"[<>&`'\"\\$]", "", f"{UTILITY_TITLE[s['utility']]} - {s['name']}")
-            common = {"titolo": title, "unit": unit}
+            common = {"titolo": title, "unit": unit, **footer}
             pages = [
                 (
                     folder / WEEKLY_PAGE,

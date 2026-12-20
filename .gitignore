@@ -222,7 +222,10 @@ bills/
 # hera data folder: database and PDF archive (personal data)
 data/
 
-# Docker Compose folders on the NAS (compose.yaml): passwords, bills, Grafana state
+# Docker Compose folders (compose.yaml): passwords, bills, Grafana state; compose.dev.yaml's
+# throw-away folders; the release bundle (make compose-bundle)
 /secrets/
 /inbox/
 /grafana/
+/dev/
+/dist/

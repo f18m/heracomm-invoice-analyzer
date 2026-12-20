@@ -1,0 +1,5 @@
+<div id="action-result" class="box result {{ 'ok' if result.ok else 'failed' }}">
+  <p><strong>{{ result.title }}</strong></p>
+  {% if result.lines %}<pre>{{ result.lines | join("\n") }}</pre>{% endif %}
+</div>
+{% if refresh %}{% include refresh %}{% endif %}
