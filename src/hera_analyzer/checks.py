@@ -287,10 +287,13 @@ class PortalCheck(Check):
                     "SELECT DISTINCT type FROM portal_bill_services WHERE portal_bill_id = ? ORDER BY type", (r["id"],)
                 )
             )
-            # no PDF on offer is Hera's choice, usually for old bills (the gap check covers the
-            # consequence); a failed download is worth a look
+            # no PDF on offer (or refused when asked) is Hera's choice, usually for old bills: the
+            # gap check covers the consequence; a failed download is worth a look
             unavailable = r["status"] == "unavailable"
-            what = "the portal offers no PDF" if unavailable else f"download failed: {r['message']}"
+            if unavailable:
+                what = f"the portal offers no PDF ({r['message']})" if r["message"] else "the portal offers no PDF"
+            else:
+                what = f"download failed: {r['message']}"
             findings.append(
                 Finding(
                     "portal_bill_missing",

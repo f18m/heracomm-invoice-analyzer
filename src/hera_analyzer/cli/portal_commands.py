@@ -25,7 +25,7 @@ SYNC_ACTIONS = [
     (SyncAction.MATCHED, "found among the imported bills"),
     (SyncAction.DOWNLOAD, "to download"),
     (SyncAction.DOWNLOADED, "downloaded and imported"),
-    (SyncAction.UNAVAILABLE, "no PDF offered by the portal"),
+    (SyncAction.UNAVAILABLE, "no PDF offered by the portal (asked again next time)"),
     (SyncAction.FAILED, "download failed (tried again next time)"),
 ]
 
@@ -289,7 +289,9 @@ class SyncCommand(PortalCommand):
         """Print one line per downloaded bill, as it happens."""
         when = d.issued or "undated"
         size = f" ({human_size(d.size_bytes)})" if d.size_bytes is not None else ""
-        if d.periods is None:
+        if d.action == SyncAction.UNAVAILABLE:
+            print(f"    no PDF  {when} {services_text(d.services)}: {d.message}")
+        elif d.periods is None:
             print(f"    FAILED  {when} {services_text(d.services)}: {d.message}")
         elif d.message:
             print(f"    ok      {when} {services_text(d.services)}: {d.message}{size}")

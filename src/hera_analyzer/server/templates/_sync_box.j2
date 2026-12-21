@@ -9,7 +9,7 @@
     <p><progress value="{{ progress.bills_checked }}" max="{{ progress.bills_listed }}">{{ progress.percent }}%</progress>
       {{ progress.bills_checked }} of {{ progress.bills_listed }} bill(s) checked</p>
     {% endif %}
-    <p>{{ progress.downloaded }} downloaded ({{ progress.size }}{% if progress.speed %}, {{ progress.speed }}{% endif %}){% if progress.failed %}, <strong>{{ progress.failed }} failed</strong>{% endif %}.</p>
+    <p>{{ progress.downloaded }} downloaded ({{ progress.size }}{% if progress.speed %}, {{ progress.speed }}{% endif %}){% if progress.refused %}, {{ progress.refused }} refused by the portal{% endif %}{% if progress.failed %}, <strong>{{ progress.failed }} failed</strong>{% endif %}.</p>
     {% else %}
     <p><span class="badge running">running</span> starting…</p>
     {% endif %}

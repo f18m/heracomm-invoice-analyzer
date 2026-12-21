@@ -80,6 +80,7 @@ class ProgressSnapshot:
         bills_checked: Of those, the ones handled so far.
         downloaded: Bills downloaded so far.
         failed: Downloads that failed so far.
+        refused: PDFs the portal refused to give so far (e.g. of older bills).
         size_bytes: The size of the PDFs downloaded so far.
         download_s: The time spent downloading them.
         elapsed_s: The time since the run started.
@@ -90,6 +91,7 @@ class ProgressSnapshot:
     bills_checked: int = 0
     downloaded: int = 0
     failed: int = 0
+    refused: int = 0
     size_bytes: int = 0
     download_s: float = 0.0
     elapsed_s: float = 0.0
@@ -154,13 +156,16 @@ class SyncProgress:
             self._state = replace(self._state, bills_checked=self._state.bills_checked + 1)
 
     def bill_downloaded(self, download: Download) -> None:
-        """Note one download, done or failed."""
+        """Note one download: done, refused by the portal, or failed."""
         when = download.issued or "undated"
         services = ", ".join(download.services) or "no service listed"
         seconds = download.seconds or 0.0
+        refused = download.action == SyncAction.UNAVAILABLE
         with self._lock:
             state = self._state
-            if download.size_bytes is None:
+            if refused:
+                self._state = replace(state, refused=state.refused + 1, download_s=state.download_s + seconds)
+            elif download.size_bytes is None:
                 self._state = replace(state, failed=state.failed + 1, download_s=state.download_s + seconds)
             else:
                 self._state = replace(
@@ -169,7 +174,14 @@ class SyncProgress:
                     size_bytes=state.size_bytes + download.size_bytes,
                     download_s=state.download_s + seconds,
                 )
-        if download.size_bytes is None:
+        if refused:
+            log.info(
+                "sync run %d: no PDF for the bill of %s, %s (asked again at the next sync)",
+                self._run_id,
+                when,
+                download.message,
+            )
+        elif download.size_bytes is None:
             log.warning("sync run %d: download of the bill of %s failed: %s", self._run_id, when, download.message)
         else:
             log.info(
@@ -450,9 +462,11 @@ class SyncJob:
                 continue
             downloaded = report.actions[SyncAction.DOWNLOADED]
             failed = report.actions[SyncAction.FAILED]
+            refused = sum(1 for d in report.downloads if d.action == SyncAction.UNAVAILABLE)
             result.downloaded += downloaded
             result.lines.append(
                 f"portal account {account.name}: {report.listed} bill(s) listed, {downloaded} downloaded"
+                + (f", {refused} PDF(s) refused by the portal" if refused else "")
                 + (f", {failed} download(s) failed" if failed else "")
             )
             if failed:
