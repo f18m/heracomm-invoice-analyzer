@@ -124,6 +124,21 @@ class LoginRejectedError(PortalError):
     """The portal refused the credentials, or the account needs action on the website."""
 
 
+class PdfRefusedError(PortalError):
+    """The portal answered that it cannot give a bill's PDF, e.g. for an old bill.
+
+    Hera no longer offers the PDFs of bills older than a cutoff its website states; the API
+    keeps listing those bills but answers their PDF with "HTTP 400 (Generic Error)". The
+    cutoff may move (e.g. a rolling retention window), so the answer is what counts, never
+    the bill's date.
+    """
+
+
+# Answers to a PDF download that mean "not this bill", not "try again later": the session
+# and rate-limit statuses (401, 403, 408, 429) and the 5xx ones stay ordinary failures.
+PDF_REFUSED_STATUSES = frozenset({400, 404, 410})
+
+
 # What a 401 on login means, from the `user_status` the portal returns with it.
 LOGIN_401_STATUS = {
     "WAITING_CONFIRMED": "the registration is not confirmed yet: follow the link in Hera's e-mail",
@@ -620,6 +635,7 @@ class PortalClient:
             The PDF, and the file name the portal suggests.
 
         Raises:
+            PdfRefusedError: If the portal answers that it has no PDF for this bill.
             PortalError: If the download fails or the answer is not a PDF.
         """
         step = "bill PDF"
@@ -628,6 +644,8 @@ class PortalClient:
             f"/bill/export/pdf/{urllib.parse.quote(bill.ids, safe='')}"
         )
         response = self._call(step, "GET", path, accept="application/pdf, */*")
+        if response.status in PDF_REFUSED_STATUSES:
+            raise PdfRefusedError(step, f"HTTP {response.status}{_detail(response)}", response.status)
         if response.status != 200:
             raise PortalError(step, f"HTTP {response.status}{_detail(response)}", response.status)
         if not response.body.startswith(b"%PDF"):

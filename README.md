@@ -133,8 +133,10 @@ hera portal sync               # download the missing bills and import them
   contract code for water, and issue date within 7 days; the codes come from the portal's
   contract list) and not downloaded again; run `--dry-run` first to see what will be,
   and why each of those bills matched none you imported.
-  A failed download is tried again at the next sync. Each sync only downloads what is new, so it
-  can run daily (e.g. from cron).
+  A failed download is tried again at the next sync, and makes the sync fail. A PDF the portal
+  refuses to give (Hera does so for older bills) is only noted, as "no PDF
+  offered by the portal", and asked for again next time. Each sync only downloads what is new, so it can run
+  daily (e.g. from cron).
 - **Cancelled bills.** Hera sometimes cancels a bill and issues another in its place; the portal
   marks it. Its PDF is kept, but its periods are not counted: `hera list` marks them and
   `hera check -v` lists them. If only part of a bundle is cancelled (say the gas, not the

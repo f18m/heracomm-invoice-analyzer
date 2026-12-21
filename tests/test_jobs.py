@@ -62,6 +62,22 @@ def test_portal_accounts_are_synced(hera_portal, conn, data, tmp_path):  # noqa:
     assert hera_portal.downloads() == ["200"]
 
 
+def test_a_refused_pdf_does_not_fail_the_run(hera_portal, conn, data, tmp_path, caplog):  # noqa: F811
+    """Count a PDF the portal refuses apart from the failures, and keep the run OK."""
+    import_by_hand(conn, data, tmp_path)
+    standard_portal(hera_portal)
+    hera_portal.refused.add("200")
+    job = SyncJob(data)
+    with caplog.at_level("INFO", logger="hera_analyzer.jobs"):
+        result = job.run(Trigger.SCHEDULE)
+    assert (result.state, result.downloaded) == (RunState.OK, 0)
+    assert "portal account default: 4 bill(s) listed, 0 downloaded, 1 PDF(s) refused by the portal" in result.lines
+    progress = job.progress.snapshot()
+    assert (progress.downloaded, progress.refused, progress.failed) == (0, 1, 0)
+    assert "no PDF for the bill of 2025-05-12, the portal refused it: bill PDF: HTTP 400" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
 def test_portal_run_progress_is_followed_and_logged(hera_portal, conn, data, tmp_path, caplog):  # noqa: F811
     """Count the bills listed, handled and downloaded, and log each step and download."""
     import_by_hand(conn, data, tmp_path)

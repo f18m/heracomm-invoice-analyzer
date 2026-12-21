@@ -9,8 +9,10 @@ the portal lists:
   The bill list gives no codes (podOrPdr is empty): they come from the profile's contract
   list, through the contracts each bundle names;
 - downloaded: its PDF is fetched and imported like a file;
-- unavailable / failed: the portal offers no PDF, or the download failed (tried again at
-  the next sync).
+- unavailable: the portal offers no PDF, or refuses it when asked (HTTP 400/404/410: Hera
+  does so for older bills). A refused PDF is asked for again at each sync, but
+  it does not make the sync fail;
+- failed: the download or the import failed (tried again at the next sync).
 
 Every bundle is recorded in portal_bills with its services and cancellation state, which
 the portal can change after the fact; a cancelled bill's periods are then not counted
@@ -33,7 +35,15 @@ from typing import Protocol
 
 from hera_analyzer.importer import Importer, RunOutcome, utc_now
 from hera_analyzer.models import DocumentSource
-from hera_analyzer.portal import SERVICE_UTILITY, Account, Bill, PortalClient, PortalError, contract_codes
+from hera_analyzer.portal import (
+    SERVICE_UTILITY,
+    Account,
+    Bill,
+    PdfRefusedError,
+    PortalClient,
+    PortalError,
+    contract_codes,
+)
 
 # A portal bill and an imported document are the same bill if they share a supply code and
 # their issue dates are this close. The PDF's "Data emissione" and the portal's emission
@@ -82,9 +92,11 @@ class Download:
         issued: The bill's issue date.
         services: The service types billed.
         periods: Billed periods read from it; None when it failed or was not attempted.
-        message: Why it failed; in a dry run, why no imported bill matched.
+        message: Why it failed or was refused; in a dry run, why no imported bill matched.
         size_bytes: The PDF's size; None when it failed or was not attempted.
         seconds: How long the download took; None when it was not attempted.
+        action: What came of it: DOWNLOADED, MATCHED (the same file was imported before),
+            UNAVAILABLE (the portal refused the PDF) or FAILED; DOWNLOAD in a dry run.
     """
 
     issued: date | None
@@ -93,6 +105,7 @@ class Download:
     message: str | None = None
     size_bytes: int | None = None
     seconds: float | None = None
+    action: SyncAction = SyncAction.DOWNLOAD
 
 
 class SyncObserver(Protocol):
@@ -105,7 +118,7 @@ class SyncObserver(Protocol):
         """Note that one listed bill was handled (known, matched, downloaded...)."""
 
     def bill_downloaded(self, download: Download) -> None:
-        """Note one download, done or failed."""
+        """Note one download: done, refused by the portal, or failed."""
 
 
 @dataclass(slots=True)
@@ -479,10 +492,11 @@ class PortalSync:
         done = Download(
             bill.issued,
             bill.services,
-            sum(r.periods for r in runs) if outcome.action != SyncAction.FAILED else None,
+            sum(r.periods for r in runs) if size is not None else None,
             outcome.message,
             size,
             self.clock() - started,
+            outcome.action,
         )
         report.downloads.append(done)
         if self.on_download:
@@ -499,6 +513,8 @@ class PortalSync:
         """
         try:
             content, suggested = self.client.bill_pdf(profile_id, bill)
+        except PdfRefusedError as exc:
+            return Outcome(SyncAction.UNAVAILABLE, SyncAction.UNAVAILABLE, f"the portal refused it: {exc}"), [], None
         except PortalError as exc:
             return Outcome(SyncAction.FAILED, SyncAction.FAILED, str(exc)), [], None
         name = suggested or f"hera_{bill.issued.isoformat() if bill.issued else 'undated'}.pdf"

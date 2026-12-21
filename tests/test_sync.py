@@ -94,6 +94,7 @@ class FakePortal:
         self.bills = {EMAIL: {"P-1": []}}
         self.pdfs = {}
         self.failing = set()
+        self.refused = set()
         self.page_size = None
         self.calls = []
         self.contracts_fail = False
@@ -147,6 +148,8 @@ class FakePortal:
                 ids = urllib.parse.unquote(path.removeprefix(prefix))
                 if ids in self.failing:
                     return reply(500, {"message": "errore temporaneo"})
+                if ids in self.refused:  # what Hera answers for an old bill
+                    return reply(400, {"message": "Generic Error"})
                 if ids in self.pdfs:
                     return portal.Response(200, {"content-type": "application/pdf"}, self.pdfs[ids])
         return reply(404, {"message": "not found"})
@@ -310,6 +313,24 @@ def test_failed_download_is_retried_next_time(hera_portal, conn, data, tmp_path,
     hera_portal.failing.clear()
     assert hera(data, "portal", "sync") == 0
     assert statuses(conn)["200"] == "downloaded"
+
+
+def test_refused_pdf_does_not_fail_the_sync(hera_portal, conn, data, tmp_path, capsys):
+    """A PDF the portal refuses (HTTP 400) is noted as unavailable, asked for again, and not a failure."""
+    standard_portal(hera_portal)
+    hera_portal.refused.add("200")
+    assert hera(data, "portal", "sync", "-v") == 0
+    out = capsys.readouterr().out
+    assert "no PDF  2025-05-12 ELECTRIC: the portal refused it: bill PDF: HTTP 400 (Generic Error)" in out
+    assert "no PDF offered by the portal" in out
+    assert statuses(conn)["200"] == "unavailable"
+    assert "INFO    [portal_bill_missing]" in out and "the portal offers no PDF (the portal refused it" in out
+    assert "WARNING [portal_bill_missing]" not in out
+
+    hera_portal.refused.clear()  # should the portal offer it after all, the next sync takes it
+    assert hera(data, "portal", "sync") == 0
+    assert statuses(conn)["200"] == "downloaded"
+    assert hera_portal.downloads() == ["100", "200", "200"]
 
 
 def test_dry_run_changes_nothing(hera_portal, conn, data, tmp_path, capsys):
