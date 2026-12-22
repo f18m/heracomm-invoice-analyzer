@@ -192,6 +192,9 @@ for the year you pick (buttons, or the ← → keys):
   them): the average of each week, with the range of those years shaded;
 - how much more or less you used, and spent, than the baseline over the same days: the latest
   weeks of a year are billed months later, so only the days billed so far count;
+- for the latest year, while not fully billed, a **year-end estimate**: the days not billed yet
+  follow the baseline, scaled by how the year has gone so far ("at this pace"), at the year's own
+  price; it is a rough guide, with no weather model behind it;
 - a running total against the baseline, the usage, cost, average price and days billed, and the
   yearly totals.
 

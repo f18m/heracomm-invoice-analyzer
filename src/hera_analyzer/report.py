@@ -11,7 +11,10 @@ number on it is worked out here, so the page only picks what to show:
   the week;
 - the comparison with the baseline covers only the days billed in the selected year
   ("same days"), since the latest weeks are billed months later, if at all; with
-  MAX_UNRELIABLE_WEEKS weeks or fewer to compare there is no comparison at all.
+  MAX_UNRELIABLE_WEEKS weeks or fewer to compare there is no comparison at all;
+- the year-end estimate of a supply's latest year, while not fully billed, fills its unbilled
+  days with the baseline scaled by how far the year runs from it so far ("at this pace"),
+  and prices them at the year's own average price.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -137,6 +140,33 @@ class Comparison:
 
 
 @dataclass(frozen=True, slots=True)
+class Projection:
+    """Where a year not fully billed is heading, at the pace of its billed days.
+
+    Attributes:
+        quantity: The estimated usage of the whole year: billed plus estimated.
+        billed_quantity: The usage billed so far.
+        estimated_quantity: The estimate for the days not billed yet.
+        estimated_days: The days not billed yet.
+        cost: The estimated cost of the whole year at the year's average price; None when
+            no cost is known.
+        baseline_quantity: The baseline's usage of the whole year; None when some week
+            has no baseline.
+        change_pct: quantity against baseline_quantity, in percent.
+        expected: Per week, the estimate for its days not billed (0 for a week fully billed).
+    """
+
+    quantity: float
+    billed_quantity: float
+    estimated_quantity: float
+    estimated_days: int
+    cost: float | None
+    baseline_quantity: float | None
+    change_pct: float | None
+    expected: list[float]
+
+
+@dataclass(frozen=True, slots=True)
 class Baseline:
     """What the earlier years say a year's weeks should look like.
 
@@ -150,6 +180,8 @@ class Baseline:
         compared_weeks: Weeks billed in the selected year and in at least one baseline year.
         comparison: The selected year against it; None when compared_weeks is
             MAX_UNRELIABLE_WEEKS or fewer, as so few weeks say too little.
+        projection: The year-end estimate; only for a supply's latest year, while it is not
+            fully billed and has a comparison.
     """
 
     years: list[int]
@@ -159,6 +191,7 @@ class Baseline:
     same_days: list[float | None]
     compared_weeks: int
     comparison: Comparison | None
+    projection: Projection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,13 +265,15 @@ class SupplyReportBuilder:
         years = self.weeks(supply_id)
         totals = self.totals(supply_id)
         complete = [t.year for t in totals if t.complete]
-        baselines = {
-            year: {
-                key: self.baseline(weeks, [years[y] for y in self.baseline_years(year, complete, count)])
-                for key, count in BASELINE_CHOICES.items()
-            }
-            for year, weeks in years.items()
-        }
+        latest = max(years)
+        baselines: dict[int, dict[str, Baseline | None]] = {}
+        for year, weeks in years.items():
+            baselines[year] = {}
+            for key, count in BASELINE_CHOICES.items():
+                baseline = self.baseline(weeks, [years[y] for y in self.baseline_years(year, complete, count)])
+                if baseline and year == latest:
+                    baseline = replace(baseline, projection=self.projection(weeks, baseline))
+                baselines[year][key] = baseline
         return SupplyReport(
             tab_key(supply),
             supply["utility"],
@@ -384,6 +419,53 @@ class SupplyReportBuilder:
                 round_eur(cost - baseline_cost) if costed else None,
             )
         return Baseline([y.year for y in earlier], mean, low, high, same_days, compared, comparison)
+
+    @staticmethod
+    def projection(selected: YearWeeks, baseline: Baseline) -> Projection | None:
+        """Return where a year not fully billed is heading, at the pace of its billed days.
+
+        Each day not billed yet (at the end of the year, or in a gap) gets the baseline's
+        usage of that day, times the year's usage against the baseline over the days compared.
+
+        Args:
+            selected: The year.
+            baseline: Its baseline, with its comparison.
+
+        Returns:
+            The estimate; None when the year is fully billed, has no comparison, its
+            baseline is zero, or a day not billed falls in a week without baseline.
+        """
+        comparison = baseline.comparison
+        if comparison is None or selected.days_billed >= selected.days_in_year or not comparison.baseline_quantity:
+            return None
+        pace = comparison.quantity / comparison.baseline_quantity
+        expected: list[float] = []
+        for mean, length, days in zip(baseline.mean, selected.length, selected.days, strict=True):
+            missing = length - days
+            if not missing:
+                expected.append(0.0)
+            elif mean is None:
+                return None
+            else:
+                expected.append(round(mean / length * missing * pace, 3))
+        estimated = sum(expected)
+        quantity = selected.quantity_total + estimated
+        price = (
+            selected.cost_total / selected.cost_weeks_quantity
+            if selected.cost_total is not None and selected.cost_weeks_quantity
+            else None
+        )
+        whole_baseline = sum(m for m in baseline.mean if m is not None) if None not in baseline.mean else None
+        return Projection(
+            round(quantity, 3),
+            selected.quantity_total,
+            round(estimated, 3),
+            selected.days_in_year - selected.days_billed,
+            round_eur(price * quantity) if price is not None else None,
+            round(whole_baseline, 3) if whole_baseline is not None else None,
+            change_pct(quantity, whole_baseline) if whole_baseline else None,
+            expected,
+        )
 
 
 class ReportWriter:
