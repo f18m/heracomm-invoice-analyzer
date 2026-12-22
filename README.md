@@ -105,6 +105,7 @@ hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_el
 
 ```
 hera portal login-check        # sign in and read the bill list; changes nothing
+hera portal readings-check     # what usage and meter readings the portal holds; changes nothing
 hera portal sync --dry-run     # what would be downloaded; changes nothing
 hera portal sync               # download the missing bills and import them
 ```
@@ -146,6 +147,10 @@ hera portal sync               # download the missing bills and import them
   codes or tokens, and nothing about the login is stored. The password is sent only to Hera.
   `login-check --fields` prints the structure of the portal's records (names and types, no
   values); `login-check --pdf DIR` downloads the newest bill.
+- **Meter readings (preview).** `readings-check [--fields]` reads, for every supply contract,
+  its usage history and meter readings, which a later version may import to fill the gaps
+  between bills. It prints counts, the years covered and the kinds of reading (actual or
+  estimated) only; it never sends a self-reading.
 - **Exit codes.** 3: a login was refused (the message says why); 4: the portal or a download
   failed. Other accounts are still synced.
 

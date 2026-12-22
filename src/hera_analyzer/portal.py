@@ -351,6 +351,62 @@ def contract_codes(contracts: list[dict[str, Any]]) -> dict[str, tuple[str, ...]
     return codes
 
 
+@dataclass(frozen=True, slots=True)
+class ReadRequest:
+    """One read-only API request about a supply contract, for `hera portal readings-check`.
+
+    Attributes:
+        step: What it reads, for people (e.g. "gas readings").
+        path: The API path.
+        params: The query parameters.
+    """
+
+    step: str
+    path: str
+    params: dict[str, str] = field(default_factory=dict)
+
+
+def reading_requests(profile_id: str, contract: dict[str, Any]) -> list[ReadRequest]:
+    """Return the requests that read a contract's details, usage and meter readings.
+
+    They are the GETs the portal's own pages make: the contract, its usage history, and the
+    meter readings of its service (electricity and gas by POD/PDR, water from the reading
+    archive). The portal's POST to .../read sends a self-reading to Hera: it is never made.
+
+    Args:
+        profile_id: The customer profile's id.
+        contract: One record of PortalClient.contracts.
+
+    Returns:
+        The requests; none for a contract without an id.
+    """
+    if contract.get("id") in (None, ""):
+        return []
+    profile = urllib.parse.quote(str(profile_id), safe="")
+    contract_id = str(contract["id"]).strip()
+    quoted = urllib.parse.quote(contract_id, safe="")
+    code = contract.get("pod") or (contract.get("activationTracking") or {}).get("podPdr")
+    service = str(contract.get("serviceType") or "").upper()
+    base = f"mw/v1/profile/{profile}"
+    requests = [
+        ReadRequest("contract", f"{base}/contract/{quoted}"),
+        ReadRequest("usage", f"{base}/contract/{quoted}/usage", {"pageNumber": "0", "pageSize": "50"}),
+    ]
+    if service.startswith("ELE") and code:
+        requests.append(
+            ReadRequest("readings", f"{base}/read/turbobilling/electric", {"pod": str(code), "contractId": contract_id})
+        )
+    elif service.startswith("GAS") and code:
+        requests.append(
+            ReadRequest("readings", f"{base}/read/turbobilling/gas", {"pdr": str(code), "contractId": contract_id})
+        )
+    elif service.startswith(("WATER", "ACQUA")):
+        requests.append(ReadRequest("readings", f"{base}/read/archive/WATER", {"contractId": contract_id}))
+    elif service.startswith(("HEAT", "TELERISC")):
+        requests.append(ReadRequest("readings", f"{base}/read/archive/HEATING", {"contractId": contract_id}))
+    return requests
+
+
 def _text(value: object) -> str | None:
     """Return a portal value as text; None when it is missing or empty."""
     return str(value) if value not in (None, "") else None
@@ -589,6 +645,27 @@ class PortalClient:
         path = f"mw/v1/profile/{urllib.parse.quote(str(profile_id), safe='')}/contract/list"
         data = self._json("contracts", self._call("contracts", "GET", path))
         return [c for c in data.get("list") or [] if isinstance(c, dict)]
+
+    def probe(self, request: ReadRequest) -> tuple[int, Any]:
+        """Send one read-only request and return its answer, whatever its status.
+
+        Only GETs are sent: this is how `hera portal readings-check` looks at endpoints
+        whose answers are not known yet.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The HTTP status, and the JSON answer (None when it is not JSON).
+
+        Raises:
+            PortalError: If the portal cannot be reached.
+        """
+        response = self._call(request.step, "GET", request.path, params=request.params)
+        try:
+            return response.status, response.json()
+        except ValueError:
+            return response.status, None
 
     def bills(self, profile_id: str, since: date | None = None) -> tuple[list[Bill], dict[str, Any]]:
         """Return the bills of one customer profile, as the portal's bill page asks for them.
