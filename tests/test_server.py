@@ -1,5 +1,6 @@
 """The web UI of `hera serve`, through FastAPI's test client. All data is made up."""
 
+import re
 import time as clock
 from datetime import time
 
@@ -83,16 +84,19 @@ def test_sync_now_refuses_cross_site_requests(client):
     assert client.post("/sync", auth=AUTH, headers=evil).status_code == 403
 
 
-def test_report_pages_are_served_and_nothing_else(server, client):
-    """Serve the report pages the sync wrote, and refuse other paths."""
+def test_report_page_is_served_and_nothing_else(server, client):
+    """Serve the report page the sync wrote, link each supply's tab, and refuse other paths."""
+    assert client.get("/reports/index.html", auth=AUTH).status_code == 404  # not written yet
     client.post("/sync", auth=AUTH, headers=HTMX)
     wait_for_sync(server)
     overview = client.get("/", auth=AUTH).text
-    assert "/reports/electricity_IT001E00000001/consumi_settimanali.html" in overview
-    page = client.get("/reports/electricity_IT001E00000001/consumi_settimanali.html", auth=AUTH)
+    assert re.search(r'href="/reports/index.html#electricity-\d+">Electricity IT001E00000001<', overview)
+    page = client.get("/reports/index.html", auth=AUTH)
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
-    assert client.get("/reports/electricity_IT001E00000001/other.html", auth=AUTH).status_code == 404
-    assert client.get("/reports/..%2F..%2Fhera.db/consumi_settimanali.html", auth=AUTH).status_code == 404
+    assert client.get("/reports/index.html").status_code == 401
+    assert client.get("/reports/other.html", auth=AUTH).status_code in (404, 405)
+    assert client.get("/reports/electricity_IT001E00000001/consumi_settimanali.html", auth=AUTH).status_code == 404
+    assert client.get("/reports/..%2Fhera.db", auth=AUTH).status_code in (404, 405)
 
 
 def test_labels_are_escaped(server, client, conn):
@@ -314,9 +318,9 @@ def test_reparse_checks_and_reports_from_the_ui(client, tmp_path):
     assert '<div id="findings" hx-swap-oob="true">' in checks
 
     reports = client.post("/reports/write", auth=AUTH, headers=HTMX).text
-    assert "Wrote 2 report page(s)." in reports and '<div id="report-list" hx-swap-oob="true">' in reports
-    assert "/reports/electricity_IT001E00000001/consumi_annuali.html" in reports
-    assert "/reports/electricity_IT001E00000001/" in client.get("/reports", auth=AUTH).text
+    assert "Wrote the report: index.html." in reports and '<div id="report-list" hx-swap-oob="true">' in reports
+    assert "/reports/index.html#electricity-" in reports
+    assert "Open the report" in client.get("/reports", auth=AUTH).text
 
 
 def test_supply_labels_are_set_and_removed(client, conn, tmp_path):
@@ -328,7 +332,7 @@ def test_supply_labels_are_set_and_removed(client, conn, tmp_path):
     response = client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": " Casa "})
     assert "Label set to &#39;Casa&#39;." in response.text
     assert conn.execute("SELECT label FROM supplies").fetchone()[0] == "Casa"
-    assert "/reports/electricity_Casa/" in client.get("/reports", auth=AUTH).text
+    assert ">Electricity Casa</a>" in client.get("/reports", auth=AUTH).text  # the report shows the new label
 
     client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": ""})
     assert conn.execute("SELECT label FROM supplies").fetchone()[0] is None

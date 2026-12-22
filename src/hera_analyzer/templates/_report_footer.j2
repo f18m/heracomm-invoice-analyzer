@@ -1,5 +1,5 @@
-{# shown at the bottom of every report page: what wrote it, when, and where it comes from #}
+{# shown at the bottom of the report page: what wrote it, when, and where it comes from #}
     <footer class="report-footer">
-        Generato da <a href="{{ project_url | e }}">hera</a> {{ version | e }} il {{ generated_at | e }}
-        &middot; <a href="{{ project_url | e }}">{{ project_url | replace("https://", "") | e }}</a>
+        Written by <a href="{{ project_url }}">hera</a> {{ version }} on {{ generated_at }}
+        &middot; <a href="{{ project_url }}">{{ project_url | replace("https://", "") }}</a>
     </footer>

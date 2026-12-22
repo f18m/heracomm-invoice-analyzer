@@ -6,7 +6,6 @@ runtime, and they use a local alias (`Conn`).
 
 import logging
 import os
-import re
 import secrets
 import sqlite3
 import tempfile
@@ -34,7 +33,7 @@ from hera_analyzer.db import Database
 from hera_analyzer.export import EXPORTS, SOURCES
 from hera_analyzer.jobs import SyncBusyError, SyncJob, SyncRunStore, Trigger
 from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, NotifyLevel
-from hera_analyzer.report import WEEKLY_PAGE, YEARLY_PAGE, ReportWriter
+from hera_analyzer.report import PAGE, ReportWriter
 from hera_analyzer.server.actions import ActionResult, ArchiveActions, Upload
 from hera_analyzer.server.dashboard import Dashboard
 from hera_analyzer.server.scheduler import DailyScheduler
@@ -44,7 +43,6 @@ log = logging.getLogger(__name__)
 UTILITIES = ("electricity", "gas", "water")
 # Hera's own site, linked from every page (marked as external)
 HERA_PORTAL_URL = "https://login.gruppohera.it/"
-FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # requests made every few seconds or minutes by the page and the container's health check:
 # their access-log lines would hide everything else
 QUIET_PATHS = frozenset({"/sync/status", "/healthz"})
@@ -297,15 +295,15 @@ class HeraServer:
                 threading.Thread(target=self._run_manual, name="hera-sync-now", daemon=True).start()
             return self._sync_box(request, conn, message=message, starting=message is None)
 
-        @app.get("/reports/{folder}/{page}", dependencies=auth)
-        def report(folder: str, page: str) -> FileResponse:
-            """Serve one report page written by the sync job.
+        @app.get(f"/reports/{PAGE}", dependencies=auth)
+        def report() -> FileResponse:
+            """Serve the report page written by the sync job.
 
             Raises:
-                HTTPException: 404 for anything but an existing report page.
+                HTTPException: 404 before the page is written.
             """
-            path = self.report_dir / folder / page
-            if page not in (WEEKLY_PAGE, YEARLY_PAGE) or not FOLDER_RE.match(folder) or not path.is_file():
+            path = self.report_dir / PAGE
+            if not path.is_file():
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
             return FileResponse(path, media_type="text/html")
 

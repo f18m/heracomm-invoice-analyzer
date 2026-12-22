@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+{# The consumption report: one tab per supply. All data comes from report.py as JSON; the
+   script below only chooses what to show and draws it. Text from the data (labels, codes)
+   is put in the page with textContent, never as HTML. #}
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="generator" content="hera {{ version }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>hera - consumption report</title>
+    <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
+    <style>
+        :root {
+            --ink: #1f2937; --muted: #6b7280; --line: #e5e7eb; --bg: #f3f4f6;
+            --accent: #2563eb; --better: #15803d; --worse: #b42318;
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+        header.top { background: #111827; color: white; padding: 18px 24px; }
+        header.top h1 { margin: 0; font-size: 1.4em; font-weight: 600; }
+        header.top p { margin: 4px 0 0; opacity: .75; font-size: .9em; }
+        main { max-width: 1300px; margin: 0 auto; padding: 16px; }
+        .tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 2px solid var(--line); }
+        .tabs button { border: 0; background: none; padding: 10px 16px; font-size: 1em; cursor: pointer; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -2px; }
+        .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--tab-color, var(--accent)); }
+        .controls { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; padding: 14px 0; }
+        .controls .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        #year-group { flex-wrap: nowrap; max-width: 100%; }
+        #years { flex-wrap: nowrap; overflow-x: auto; padding: 2px; }
+        .controls .label { font-weight: 600; margin-right: 4px; }
+        .chip { border: 1px solid var(--line); background: white; border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: .95em; }
+        .chip[aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+        .chip.partial { border-style: dashed; }
+        .step { border: 1px solid var(--line); background: white; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+        .step:disabled { opacity: .35; cursor: default; }
+        .panel { background: white; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); padding: 16px; margin-bottom: 16px; }
+        .headline { font-size: 1.1em; line-height: 1.5; }
+        .headline .better { color: var(--better); font-weight: 600; }
+        .headline .worse { color: var(--worse); font-weight: 600; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .card { background: white; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); padding: 14px 16px; border-top: 4px solid var(--tab-color, var(--accent)); }
+        .card h3 { margin: 0 0 6px; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+        .card .value { font-size: 1.6em; font-weight: 700; }
+        .card .sub { color: var(--muted); font-size: .85em; margin-top: 4px; }
+        .card.better .value { color: var(--better); }
+        .card.worse .value { color: var(--worse); }
+        .card.warn { border-top-color: #d97706; }
+        .chart { width: 100%; height: 430px; }
+        .chart.small { height: 340px; }
+        h2 { font-size: 1.05em; margin: 0 0 8px; }
+        .notes { color: var(--muted); font-size: .85em; line-height: 1.5; }
+        .notes p { margin: 4px 0; }
+        .empty { color: var(--muted); }
+        .report-footer { text-align: center; color: var(--muted); font-size: .85em; padding: 8px 0 24px; }
+        .report-footer a { color: inherit; }
+        kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: .9em; background: white; }
+    </style>
+</head>
+<body>
+    <header class="top">
+        <h1>Consumption report</h1>
+        <p>Weekly usage and cost per supply, compared with earlier years</p>
+    </header>
+    <main>
+        <nav class="tabs" role="tablist" id="tabs"></nav>
+        <div class="controls">
+            <div class="group" id="year-group">
+                <span class="label">Year</span>
+                <button class="step" id="prev-year" title="Previous year (←)" aria-label="Previous year">◀</button>
+                <span id="years" class="group"></span>
+                <button class="step" id="next-year" title="Next year (→)" aria-label="Next year">▶</button>
+            </div>
+            <div class="group" id="baseline-group">
+                <span class="label">Baseline</span>
+                <span id="baselines" class="group"></span>
+            </div>
+        </div>
+        <div class="panel headline" id="headline"></div>
+        <div class="cards" id="cards"></div>
+        <section class="panel">
+            <h2 id="weeks-title">Weekly usage</h2>
+            <div class="chart" id="chart-weeks"></div>
+        </section>
+        <section class="panel">
+            <h2>Running total over the billed days</h2>
+            <div class="chart small" id="chart-cumulative"></div>
+        </section>
+        <section class="panel">
+            <h2>Yearly totals</h2>
+            <div class="chart small" id="chart-years"></div>
+        </section>
+        <section class="notes">
+            <p><strong>Weeks</strong> are the 52 slices of the calendar year: week 1 is 1–7 January, and week 52 runs
+            to 31 December (8 or 9 days). A bill's usage is spread evenly over the days it covers. Lighter bars are
+            weeks only partly covered by a bill.</p>
+            <p><strong>Baseline</strong>: for each week, the usage per day of the chosen complete earlier years
+            (at least 90% of their days billed), averaged and scaled to the week's days; the shaded band runs from the
+            lowest to the highest of those years. The comparison counts only the days billed in the selected year:
+            the latest weeks are billed later.</p>
+            <p><strong>Cost</strong> on the weekly charts and cards is that of the billed usage; the yearly chart also
+            adds the cost-only adjustments of each year. Faded yearly bars are years with less than 90% of their days
+            billed. Keys: <kbd>←</kbd> <kbd>→</kbd> change the year.</p>
+        </section>
+    </main>
+    {% include "_report_footer.j2" %}
+
+    <script id="report-data" type="application/json">{{ data_json | safe }}</script>
+    <script>
+    (() => {
+        const DATA = JSON.parse(document.getElementById('report-data').textContent);
+        const COLORS = { electricity: '#d97706', gas: '#2563eb', water: '#0891b2' };
+        const ICONS = { electricity: '⚡', gas: '🔥', water: '💧' };
+        const BASELINE_LABELS = { '1': 'Previous year', '3': 'Last 3 years', 'all': 'All earlier years' };
+        const WEEKS = 52;
+        const FEW_WEEKS = 13;  // a comparison over fewer weeks than a quarter of the year says little
+        const PLOT_CONFIG = { responsive: true, displaylogo: false, modeBarButtonsToRemove: ['lasso2d', 'select2d'] };
+        const state = { supply: null, year: null, baseline: '3' };
+
+        const el = (tag, attrs = {}, text = null) => {
+            const node = document.createElement(tag);
+            for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+            if (text !== null) node.textContent = text;
+            return node;
+        };
+        const num = (v, digits = 1) => v === null || v === undefined ? '–'
+            : v.toLocaleString('en-GB', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+        const eur = (v, digits = 2) => v === null || v === undefined ? '–' : '€' + num(v, digits);
+        const day = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+        const shortDay = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        const yearsOf = (s) => Object.keys(s.years).map(Number).sort((a, b) => a - b);
+        const supplyByKey = (key) => DATA.supplies.find(s => s.key === key);
+
+        // one y range per supply, the same in every year, so the bars of two years compare by eye
+        function weekRange(s) {
+            let lo = 0, hi = 0;
+            for (const y of Object.values(s.years)) for (const q of y.quantity) if (q !== null) { lo = Math.min(lo, q); hi = Math.max(hi, q); }
+            for (const byChoice of Object.values(s.baselines))
+                for (const b of Object.values(byChoice)) if (b) for (const h of b.high) if (h !== null) hi = Math.max(hi, h);
+            return [lo < 0 ? lo * 1.08 : 0, (hi || 1) * 1.08];
+        }
+
+        function readHash() {
+            const [key, year, baseline] = decodeURIComponent(location.hash.slice(1)).split('/');
+            const s = supplyByKey(key) || DATA.supplies[0];
+            state.supply = s.key;
+            const years = yearsOf(s);
+            state.year = years.includes(Number(year)) ? Number(year) : years[years.length - 1];
+            if (baseline in BASELINE_LABELS) state.baseline = baseline;
+        }
+
+        function writeHash() {
+            history.replaceState(null, '', `#${encodeURIComponent(state.supply)}/${state.year}/${state.baseline}`);
+        }
+
+        function renderTabs() {
+            const tabs = document.getElementById('tabs');
+            tabs.replaceChildren(...DATA.supplies.map(s => {
+                const b = el('button', { role: 'tab', 'aria-selected': String(s.key === state.supply) }, `${ICONS[s.utility] || ''} ${s.title}`);
+                b.style.setProperty('--tab-color', COLORS[s.utility]);
+                b.addEventListener('click', () => selectSupply(s.key));
+                return b;
+            }));
+        }
+
+        function renderControls(s) {
+            const years = yearsOf(s);
+            document.getElementById('years').replaceChildren(...years.map(y => {
+                const w = s.years[y];
+                const b = el('button', { class: 'chip' + (w.days_billed < 0.9 * w.days_in_year ? ' partial' : ''), 'aria-pressed': String(y === state.year),
+                    title: `${w.days_billed} of ${w.days_in_year} days billed` }, String(y));
+                b.addEventListener('click', () => selectYear(y));
+                return b;
+            }));
+            const chips = document.getElementById('years');  // on a narrow screen, scroll the year row to the selected year
+            const chosen = chips.querySelector('[aria-pressed="true"]');
+            if (chosen) chips.scrollLeft = chosen.offsetLeft - chips.offsetLeft - (chips.clientWidth - chosen.offsetWidth) / 2;
+            document.getElementById('prev-year').disabled = years[0] === state.year;
+            document.getElementById('next-year').disabled = years[years.length - 1] === state.year;
+            document.getElementById('baselines').replaceChildren(...DATA.baselines.map(k => {
+                const b = el('button', { class: 'chip', 'aria-pressed': String(k === state.baseline) }, BASELINE_LABELS[k]);
+                b.addEventListener('click', () => { state.baseline = k; render(); });
+                return b;
+            }));
+        }
+
+        function card(title, value, sub, cls = '') {
+            const c = el('div', { class: 'card ' + cls });
+            c.append(el('h3', {}, title), el('div', { class: 'value' }, value), el('div', { class: 'sub' }, sub));
+            return c;
+        }
+
+        // "2024" for one year, "the average of 2022–2024" for more
+        function baselineText(years) {
+            return years.length === 1 ? String(years[0]) : `the average of ${yearsText(years)}`;
+        }
+
+        function yearsText(years) {
+            if (years.length === 1) return String(years[0]);
+            const consecutive = years.every((y, i) => i === 0 || y === years[i - 1] + 1);
+            return consecutive ? `${years[0]}–${years[years.length - 1]}` : years.join(', ');
+        }
+
+        function renderSummary(s, w, b) {
+            const headline = document.getElementById('headline');
+            const cmp = b && b.comparison;
+            const whole = w.days_billed === w.days_in_year;
+            const span = whole ? `${state.year} (whole year billed)` : `${state.year}, up to ${day(w.last_day)} (last billed day)`;
+            const parts = [el('span', {}, `${span}: ${num(w.quantity_total)} ${s.unit}`)];
+            if (cmp && cmp.change_pct !== null) {
+                const better = cmp.change_pct <= 0;
+                parts.push(el('span', {}, ', '),
+                    el('span', { class: better ? 'better' : 'worse' }, `${num(Math.abs(cmp.change_pct))}% ${better ? 'less' : 'more'}`),
+                    el('span', {}, ` than the baseline over the same days (${num(cmp.baseline_quantity)} ${s.unit}, ${baselineText(b.years)})`));
+                if (cmp.cost_change_eur !== null) {
+                    parts.push(el('span', {}, `. It cost ${eur(cmp.cost, 0)}, ${eur(Math.abs(cmp.cost_change_eur), 0)} ${cmp.cost_change_eur <= 0 ? 'less' : 'more'} than the baseline.`));
+                } else {
+                    parts.push(el('span', {}, '.'));
+                }
+                if (cmp.weeks < FEW_WEEKS) {
+                    parts.push(el('span', {}, ` Only ${cmp.weeks} week${cmp.weeks === 1 ? '' : 's'} could be compared, so read this with care.`));
+                }
+            } else if (state.tooFew !== null) {
+                const n = state.tooFew;
+                parts.push(el('span', {}, `. Only ${n} week${n === 1 ? '' : 's'} billed can be set against earlier years: too few for a reliable comparison, so none is shown.`));
+            } else {
+                parts.push(el('span', {}, `. No complete year before ${state.year} to compare with.`));
+            }
+            headline.replaceChildren(...parts);
+
+            const price = w.cost_total !== null && w.cost_weeks_quantity ? w.cost_total / w.cost_weeks_quantity : null;
+            const coverage = w.days_billed / w.days_in_year;
+            const cards = [
+                card('Usage', `${num(w.quantity_total)} ${s.unit}`, `over ${w.days_billed} days billed`),
+                card('Cost', eur(w.cost_total, 0), 'billed usage, without adjustments'),
+                card('Average price', price === null ? '–' : `€${num(price, 3)}/${s.unit}`, 'cost ÷ usage of the weeks with a cost'),
+                card('Days billed', `${w.days_billed} / ${w.days_in_year}`, `until ${day(w.last_day)}`, coverage < 0.9 ? 'warn' : ''),
+            ];
+            if (cmp && cmp.change_pct !== null) {
+                const sign = cmp.change_pct > 0 ? '+' : (cmp.change_pct < 0 ? '−' : '');
+                cards.push(card('Against the baseline', `${sign}${num(Math.abs(cmp.change_pct))}%`,
+                    (cmp.weeks < FEW_WEEKS ? `only ${cmp.weeks} weeks compared · ` : '') + `same days as ${baselineText(b.years)}` + (cmp.cost_change_eur !== null ? ` · ${cmp.cost_change_eur > 0 ? '+' : '−'}${eur(Math.abs(cmp.cost_change_eur), 0)}` : ''),
+                    cmp.change_pct <= 0 ? 'better' : 'worse'));
+            } else {
+                cards.push(card('Against the baseline', '–',
+                    state.tooFew !== null ? `too few weeks to compare (${state.tooFew})` : `no complete year before ${state.year}`));
+            }
+            document.getElementById('cards').replaceChildren(...cards);
+        }
+
+        function weeksChart(s, w, b) {
+            const x = Array.from({ length: WEEKS }, (_, i) => i + 1);
+            const color = COLORS[s.utility];
+            const ends = w.start.map((st, i) => i + 1 < WEEKS ? w.start[i + 1] : `${state.year}-12-31`);
+            const dates = w.start.map((st, i) => {
+                const end = new Date(ends[i] + 'T00:00:00');
+                if (i + 1 < WEEKS) end.setDate(end.getDate() - 1);
+                return `${shortDay(st)} – ${end.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`;
+            });
+            const traces = [{
+                type: 'bar', x, y: w.quantity, name: `${state.year}`,
+                marker: { color, opacity: w.days.map((d, i) => d && d < w.length[i] ? 0.4 : 0.95) },
+                customdata: w.quantity.map((q, i) => [dates[i], w.days[i], w.length[i], eur(w.cost[i])]),
+                hovertemplate: `%{customdata[0]}: <b>%{y:.1f} ${s.unit}</b>, %{customdata[1]} of %{customdata[2]} days billed, cost %{customdata[3]}<extra>${state.year}</extra>`,
+            }];
+            if (b) {
+                traces.push(
+                    { type: 'scatter', mode: 'lines', x, y: b.low, line: { width: 0 }, hoverinfo: 'skip', showlegend: false },
+                    { type: 'scatter', mode: 'lines', x, y: b.high, fill: 'tonexty', fillcolor: 'rgba(107,114,128,0.18)', line: { width: 0 },
+                      name: `Range ${yearsText(b.years)}`, hoverinfo: 'skip' },
+                    { type: 'scatter', mode: 'lines', x, y: b.mean, line: { color: '#374151', dash: 'dash', width: 2 },
+                      name: `Baseline (${yearsText(b.years)})`, hovertemplate: `baseline %{y:.1f} ${s.unit}<extra></extra>` },
+                );
+            }
+            const layout = {
+                margin: { t: 10, r: 20, b: 50, l: 60 }, hovermode: 'x unified', bargap: 0.15,
+                legend: { orientation: 'h', y: 1.08 },
+                xaxis: { title: 'Week', range: [0.5, WEEKS + 0.5], fixedrange: true, tickmode: 'array',
+                         tickvals: [1, 5, 9, 14, 18, 22, 27, 31, 35, 40, 44, 48, 52], gridcolor: '#f3f4f6' },
+                yaxis: { title: `${s.unit} per week`, range: weekRange(s), gridcolor: '#e5e7eb' },
+                plot_bgcolor: 'white', paper_bgcolor: 'white',
+            };
+            Plotly.react('chart-weeks', traces, layout, PLOT_CONFIG);
+            document.getElementById('weeks-title').textContent = `Weekly usage in ${state.year} (${s.unit})`;
+        }
+
+        function cumulativeChart(s, w, b) {
+            const x = Array.from({ length: WEEKS }, (_, i) => i + 1);
+            const lastWeek = w.days.reduce((last, d, i) => d ? i : last, -1);
+            const mine = [], base = [], full = [];
+            let m = 0, bs = 0, f = 0;
+            // with a baseline, both running totals add up only the weeks compared, as the headline does
+            for (let i = 0; i < WEEKS; i++) {
+                const billed = w.days[i] > 0 && w.quantity[i] !== null;
+                if (billed && (!b || b.same_days[i] !== null)) {
+                    m += w.quantity[i];
+                    if (b) bs += b.same_days[i];
+                }
+                if (b && b.mean[i] !== null) f += b.mean[i];
+                mine.push(i <= lastWeek ? m : null);
+                base.push(b && i <= lastWeek ? bs : null);
+                full.push(b ? f : null);
+            }
+            const traces = [{ type: 'scatter', mode: 'lines', x, y: mine, name: `${state.year}`, line: { color: COLORS[s.utility], width: 3 },
+                              hovertemplate: `${state.year}: %{y:.0f} ${s.unit}<extra></extra>` }];
+            if (b) traces.push(
+                { type: 'scatter', mode: 'lines', x, y: base, name: 'Baseline, same days', line: { color: '#374151', dash: 'dash', width: 2 },
+                  hovertemplate: `baseline, same days: %{y:.0f} ${s.unit}<extra></extra>` },
+                { type: 'scatter', mode: 'lines', x, y: full, name: 'Baseline, whole weeks', line: { color: '#9ca3af', dash: 'dot', width: 1.5 },
+                  hovertemplate: `baseline, whole weeks: %{y:.0f} ${s.unit}<extra></extra>` });
+            Plotly.react('chart-cumulative', traces, {
+                margin: { t: 10, r: 20, b: 50, l: 60 }, hovermode: 'x unified', legend: { orientation: 'h', y: 1.1 },
+                xaxis: { title: 'Week', range: [0.5, WEEKS + 0.5], fixedrange: true, tickmode: 'array',
+                         tickvals: [1, 5, 9, 14, 18, 22, 27, 31, 35, 40, 44, 48, 52] },
+                yaxis: { title: s.unit, rangemode: 'tozero', gridcolor: '#e5e7eb' },
+                plot_bgcolor: 'white', paper_bgcolor: 'white',
+            }, PLOT_CONFIG);
+        }
+
+        function yearsChart(s) {
+            const t = s.totals;
+            const x = t.map(r => String(r.year));
+            const color = COLORS[s.utility];
+            Plotly.react('chart-years', [
+                { type: 'bar', x, y: t.map(r => r.cost), name: 'Cost (€)',
+                  marker: { color, opacity: t.map(r => r.complete ? 0.9 : 0.3),
+                            line: { color: '#111827', width: t.map(r => r.year === state.year ? 3 : 0) } },
+                  customdata: t.map(r => r.coverage_pct),
+                  hovertemplate: '%{x}: cost €%{y:,.0f} (%{customdata}% of days billed)<extra></extra>' },
+                { type: 'scatter', mode: 'lines+markers', x, y: t.map(r => r.quantity), name: `Usage (${s.unit})`, yaxis: 'y2',
+                  line: { color: '#374151', width: 2 }, marker: { size: 8, color: t.map(r => r.complete ? '#374151' : '#d1d5db') },
+                  hovertemplate: `%{x}: %{y:,.0f} ${s.unit}<extra></extra>` },
+            ], {
+                margin: { t: 10, r: 70, b: 40, l: 70 }, hovermode: 'x unified', legend: { orientation: 'h', y: 1.12 },
+                xaxis: { type: 'category' },
+                yaxis: { title: 'Cost (€)', rangemode: 'tozero', gridcolor: '#e5e7eb' },
+                yaxis2: { title: `Usage (${s.unit})`, overlaying: 'y', side: 'right', rangemode: 'tozero', showgrid: false },
+                plot_bgcolor: 'white', paper_bgcolor: 'white',
+            }, PLOT_CONFIG);
+        }
+
+        function render() {
+            const s = supplyByKey(state.supply);
+            const w = s.years[state.year];
+            const found = s.baselines[state.year][state.baseline];
+            // too few weeks to compare (see report.py): no comparison anywhere on the page
+            const b = found && found.comparison ? found : null;
+            state.tooFew = found && !found.comparison ? found.compared_weeks : null;
+            document.documentElement.style.setProperty('--tab-color', COLORS[s.utility]);
+            renderTabs();
+            renderControls(s);
+            renderSummary(s, w, b);
+            weeksChart(s, w, b);
+            cumulativeChart(s, w, b);
+            yearsChart(s);
+            writeHash();
+        }
+
+        function selectSupply(key) {
+            state.supply = key;
+            const years = yearsOf(supplyByKey(key));
+            if (!years.includes(state.year)) {  // keep the year when the new tab has it, else its nearest
+                state.year = years.reduce((best, y) => Math.abs(y - state.year) < Math.abs(best - state.year) ? y : best, years[0]);
+            }
+            render();
+        }
+
+        function selectYear(year) { state.year = year; render(); }
+
+        function stepYear(delta) {
+            const years = yearsOf(supplyByKey(state.supply));
+            const i = years.indexOf(state.year) + delta;
+            if (i >= 0 && i < years.length) selectYear(years[i]);
+        }
+
+        document.getElementById('prev-year').addEventListener('click', () => stepYear(-1));
+        document.getElementById('next-year').addEventListener('click', () => stepYear(1));
+        document.addEventListener('keydown', (e) => {
+            if (e.altKey || e.ctrlKey || e.metaKey || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+            if (e.key === 'ArrowLeft') stepYear(-1);
+            if (e.key === 'ArrowRight') stepYear(1);
+        });
+        window.addEventListener('hashchange', () => { readHash(); render(); });
+
+        readHash();
+        render();
+    })();
+    </script>
+</body>
+</html>

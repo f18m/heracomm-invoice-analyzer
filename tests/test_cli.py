@@ -16,6 +16,12 @@ def hera(data, *args):
     return main(["--data-dir", str(data.root), *args])
 
 
+def report_supplies(folder):
+    """Return the supplies of the report page written in this folder."""
+    html = (folder / "index.html").read_text()
+    return json.loads(re.search(r'type="application/json">(.*?)</script>', html, re.DOTALL).group(1))["supplies"]
+
+
 def test_import_list_report_export(data, tmp_path, capsys):
     """Import, list, report and export through the command line."""
     for i, (start, end) in enumerate([(date(2025, 1, 1), date(2025, 6, 30)), (date(2025, 7, 1), date(2025, 12, 31))]):
@@ -30,13 +36,10 @@ def test_import_list_report_export(data, tmp_path, capsys):
     assert f"{POD}  2025-07-01  2025-12-31" in capsys.readouterr().out
 
     assert hera(data, "report", "--out", str(tmp_path / "report")) == 0
-    folder = tmp_path / "report" / f"electricity_{POD}"
-    page = (folder / "consumi_settimanali.html").read_text()
-    weekly = json.loads(re.search(r"const datiPerAnno = (\{.*?\});", page, re.DOTALL).group(1))
-    assert sum(weekly["2025"]["giorni_coperti"]) == 365
-    assert f"Energia elettrica - {POD}" in page and "kWh/giorno" in page
-    yearly_page = (folder / "consumi_annuali.html").read_text()
-    assert '"anni": [\n    2025\n  ]' in yearly_page
+    (supply,) = report_supplies(tmp_path / "report")
+    assert sum(supply["years"]["2025"]["days"]) == 365
+    assert (supply["name"], supply["unit"]) == (POD, "kWh")
+    assert [t["year"] for t in supply["totals"]] == [2025]
 
     assert hera(data, "export", "csv", "weekly", "--out", str(tmp_path / "weekly.csv")) == 0
     rows = list(csv.DictReader((tmp_path / "weekly.csv").open()))
@@ -93,13 +96,11 @@ def test_supplies_label_report_and_stdout_export(data, tmp_path, capsys, monkeyp
     assert hera(data, "supplies", "label", "nope", "x") == 2
 
     assert hera(data, "report", "--utility", "gas", "--out", str(tmp_path / "r")) == 0
-    (folder,) = (tmp_path / "r").iterdir()
-    page = (folder / "consumi_settimanali.html").read_text()
-    assert folder.name == "gas_00000000000001" and "Smc/giorno" in page
+    assert [(s["utility"], s["unit"]) for s in report_supplies(tmp_path / "r")] == [("gas", "Smc")]
     assert hera(data, "report", "--supply", "Casa <mare>", "--out", str(tmp_path / "r2")) == 0
-    (folder,) = (tmp_path / "r2").iterdir()
-    assert folder.name == "electricity_Casa-mare"
-    assert "Energia elettrica - Casa mare" in (folder / "consumi_annuali.html").read_text()  # no markup
+    (supply,) = report_supplies(tmp_path / "r2")
+    assert supply["name"] == "Casa <mare>"
+    assert "Casa <mare>" not in (tmp_path / "r2" / "index.html").read_text()  # escaped in the page
 
     capsys.readouterr()
     assert hera(data, "export", "csv", "supplies", "--out", "-") == 0

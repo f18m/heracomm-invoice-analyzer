@@ -213,7 +213,7 @@ class ArchiveActions:
             written = ReportWriter(conn).write(self.report_dir)
         if not written:
             return ActionResult("No supply with billed consumption: no report written.")
-        return ActionResult(f"Wrote {len(written)} report page(s).")
+        return ActionResult(f"Wrote the report: {written[0].name}.")
 
     def label(self, supply_id: int, label: str) -> ActionResult:
         """Give a supply a name shown instead of its code, like `hera supplies label`.
@@ -235,7 +235,7 @@ class ArchiveActions:
                     "UPDATE supplies SET label = ? WHERE id = ?", (label or None, supply_id)
                 ).rowcount
             if changed:
-                # the report folders are named after the label
+                # the report's tabs show the label
                 DailyUsage(conn).rebuild()
                 ReportWriter(conn).write(self.report_dir)
         if not changed:

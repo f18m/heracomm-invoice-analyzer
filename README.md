@@ -6,7 +6,7 @@
 
 Household bill analyzer for the [HERA Italian Utility](https://www.gruppohera.it/) bill format.
 It archives your bill PDFs, reads consumption and costs from them into a SQLite database,
-checks the data for gaps and misreadings, and produces weekly and yearly charts.
+checks the data for gaps and misreadings, and charts each year week by week against earlier years.
 
 It reads **electricity**, **gas** and **water** bills, in Hera's older layout (gas pages inside
 the electricity PDFs) and in the one used from late 2025 (one PDF per service), and keeps each
@@ -69,7 +69,7 @@ hera supplies                             # the supplies (POD/PDR) found
 hera supplies label IT001E12345678 Casa   # a name shown instead of the code
 hera list [--utility gas] [--supply Casa] # the billed periods found
 hera check                                # gaps, overlaps, misread values; exit code 1 on errors
-hera report                               # weekly and yearly HTML pages per supply, in data/report/
+hera report                               # the HTML report, data/report/index.html: a tab per supply
 hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity-periods,
                                           # gas-periods, daily, yearly, checks; --out - for stdout
 hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_electricity-gas.pdf
@@ -183,11 +183,23 @@ of line. **Run the checks now** runs them again.
 
 ![Checks page](docs/screenshots/checks.png)
 
-**Reports.** The weekly and yearly charts of `hera report` for each supply: consumption per
-week with the daily average, cost and how much of the year the bills cover.
-**Write the reports again** rewrites them, e.g. after changing a label.
+**Reports.** The page `hera report` writes: one tab per supply (electricity, gas, water) and,
+for the year you pick (buttons, or the ← → keys):
 
-![Weekly report](docs/screenshots/report-weekly.png)
+- the usage of each of the 52 weeks of the year, on the same axes for every year; lighter bars
+  are weeks a bill covers only in part;
+- a **baseline** from the complete earlier years (the previous one, the last three or all of
+  them): the average of each week, with the range of those years shaded;
+- how much more or less you used, and spent, than the baseline over the same days: the latest
+  weeks of a year are billed months later, so only the days billed so far count;
+- a running total against the baseline, the usage, cost, average price and days billed, and the
+  yearly totals.
+
+The page's address keeps the tab, year and baseline (`index.html#gas-2/2025/3`), so a bookmark or
+a refresh comes back to them. **Write the reports again** rewrites the page, e.g. after changing
+a label.
+
+![Report](docs/screenshots/report.png)
 
 **Import.** Upload bill PDFs or ZIP files of them (`hera import`); **Parse again** reads the
 archive again with the current parsers (`hera reparse`), as the Checks page asks after an upgrade.
@@ -264,7 +276,7 @@ data/
   hera.db          SQLite database
   pdfs/ab/ab…….pdf archived bills, named by SHA-256
   portal.toml      Hera accounts for `hera portal` (optional, written by you)
-  report/          output of `hera report` (and of each `hera serve` sync), one folder per supply
+  report/          output of `hera report` (and of each `hera serve` sync): index.html
 ```
 
 ### Reading the database (e.g. from Grafana)
