@@ -1,5 +1,6 @@
 """Shared fixtures and made-up bills. Nothing here comes from a real bill."""
 
+import os
 from datetime import date
 from pathlib import Path
 
@@ -8,6 +9,20 @@ import pytest
 
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
+
+
+@pytest.fixture(autouse=True)
+def no_hera_environment(monkeypatch):
+    """Run every test without the HERA_* variables of the shell that runs pytest.
+
+    On a machine set up for `hera`, they would change what the tests see: HERA_UI_AUTH=off
+    made `hera serve --host 0.0.0.0` start a real server instead of refusing, and pytest
+    waited for it forever; HERA_DATA_DIR would point commands at real data. Tests that need
+    one set it themselves.
+    """
+    for name in [n for n in os.environ if n.startswith("HERA_")]:
+        monkeypatch.delenv(name)
+
 
 # Hand-written text shaped like the Hera bill layouts the parsers target.
 # Not taken from a real bill: names, codes and amounts are made up.
