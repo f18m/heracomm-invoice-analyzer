@@ -17,7 +17,7 @@ class ImportCommand(Command):
     """`hera import`: archive, record and parse PDFs."""
 
     name = "import"
-    help = "Import bill PDFs (files, folders searched recursively, or ZIP files)."
+    help = "Import bill PDFs: files, ZIP files, or folders of them (searched recursively)."
 
     def __init__(self, console: Console) -> None:
         """Print through this console."""

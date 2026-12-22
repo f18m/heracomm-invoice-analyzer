@@ -88,6 +88,9 @@ class PdfFinder:
     def find(self, paths: list[Path]) -> Iterator[Path]:
         """Yield the PDFs named directly, found under folders (recursively) or inside ZIP files.
 
+        A folder is searched for PDFs and ZIP files alike (e.g. a portal download kept as a
+        ZIP next to loose bills), in name order; ZIP files inside a ZIP file are not opened.
+
         Args:
             paths: Files, folders and ZIP files.
 
@@ -99,7 +102,12 @@ class PdfFinder:
         """
         for path in paths:
             if path.is_dir():
-                yield from sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() == ".pdf")
+                for found in sorted(p for p in path.rglob("*") if p.is_file()):
+                    suffix = found.suffix.lower()
+                    if suffix == ".pdf":
+                        yield found
+                    elif suffix == ".zip" and zipfile.is_zipfile(found):
+                        yield from self._extract(found)
             elif path.is_file() and path.suffix.lower() == ".pdf":
                 yield path
             elif path.is_file() and zipfile.is_zipfile(path):

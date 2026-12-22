@@ -68,6 +68,20 @@ def test_zip_import_keeps_bare_names(conn, data, tmp_path):
     assert report.imported == ["x.pdf"]
 
 
+def test_zip_files_inside_a_folder_are_read_too(conn, data, tmp_path):
+    """Read the PDFs of a ZIP file found in a folder, next to loose PDFs; skip a fake .zip."""
+    make_pdf(tmp_path / "in" / "loose.pdf", [legacy_bill()])
+    make_pdf(tmp_path / "zipped.pdf", [legacy_bill(start="01.03.2025", end="30.04.2025", issued="12.05.2025")])
+    (tmp_path / "in" / "old").mkdir()
+    with zipfile.ZipFile(tmp_path / "in" / "old" / "portal.ZIP", "w") as z:
+        z.write(tmp_path / "zipped.pdf", "zipped.pdf")
+        z.write(tmp_path / "in" / "loose.pdf", "copy-of-loose.pdf")
+    (tmp_path / "in" / "notes.zip").write_text("not a zip file")
+    report = Importer(conn, data).import_paths([tmp_path / "in"])
+    assert sorted(report.imported) == ["loose.pdf", "zipped.pdf"]
+    assert report.duplicates == ["copy-of-loose.pdf"]
+
+
 def test_statuses_for_partial_unrelated_and_broken_files(conn, data, tmp_path):
     """Record partial, not-applicable and failed runs for such files."""
     make_pdf(tmp_path / "in" / "partial.pdf", [legacy_bill(oneri=None)])
