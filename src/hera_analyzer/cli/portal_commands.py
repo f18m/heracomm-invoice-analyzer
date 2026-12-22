@@ -1,12 +1,14 @@
-"""The `hera portal` commands: login-check and sync."""
+"""The `hera portal` commands: login-check, readings-check and sync."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
 import json
+import re
 import sqlite3
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -47,6 +49,101 @@ def shape(value: Any) -> Any:
             return "str:digits"
         return "str:date" if portal.portal_date(value) and value[:4].isdigit() else "str"
     return "null" if value is None else type(value).__name__
+
+
+# fields of a reading whose values are categories (actual/estimated, its state...), worth counting
+CATEGORY_KEYS = (
+    "dataType",
+    "readType",
+    "readingType",
+    "type",
+    "status",
+    "channel",
+    "source",
+    "origin",
+    "measurementState",
+    "measurementStateDecod",
+    "operationType",
+    "operationTypeDecod",
+)
+# a category value is printed only when it is words: no digits, so no code, serial or reading
+WORDS = re.compile(r"[^\W\d_](?:[^\W\d_]|[ /'.-]){0,39}")
+# time-of-use bands (F1, F2, F3, F23...) are short codes, not personal data
+BAND = re.compile(r"[A-Z]{1,2}\d{0,2}")
+
+
+def word(value: object) -> str:
+    """Return a value fit to print as a category, else "<other>"."""
+    return value if isinstance(value, str) and WORDS.fullmatch(value) else "<other>"
+
+
+def entries(data: Any) -> tuple[str | None, list[dict[str, Any]]]:
+    """Return the records of an answer: the answer itself, its "list", or its first list of records.
+
+    Returns:
+        The key of the list in the answer (None for the answer itself or its "list"), and the records.
+    """
+    if isinstance(data, list):
+        return None, [e for e in data if isinstance(e, dict)]
+    if isinstance(data, dict):
+        if isinstance(data.get("list"), list):
+            return None, entries(data["list"])[1]
+        for key, value in data.items():
+            if isinstance(value, list) and value and isinstance(value[0], dict):
+                return (key if not re.search(r"\d{4}", key) else "<code>"), entries(value)[1]
+    return None, []
+
+
+def describe(answer: Any) -> str:
+    """Describe an answer with counts only (see summarize)."""
+    key, records = entries(answer)
+    if isinstance(answer, dict) and "list" not in answer:
+        fields = f"a record of {len(answer)} field(s)"
+        return f"{fields}; list {key}: {summarize(records)}" if key else fields
+    return summarize(records) if records else "no entries"
+
+
+def summarize(records: list[dict[str, Any]]) -> str:
+    """Describe records with counts only: how many, the years their dates cover, their categories.
+
+    Args:
+        records: The records of one answer.
+
+    Returns:
+        E.g. "34 entries; measurementDate 2019..2026 (2019:4, ...); readType: EFFETTIVA 20".
+    """
+    parts = [f"{len(records)} entr{'y' if len(records) == 1 else 'ies'}"]
+    years: dict[str, Counter[int]] = {}
+    for record in records:
+        for key, value in record.items():
+            if "date" in key.lower() and (day := portal.portal_date(value)):
+                years.setdefault(key, Counter())[day.year] += 1
+    if years:
+        key, counts = max(years.items(), key=lambda kv: sum(kv[1].values()))
+        per_year = ", ".join(f"{y}:{n}" for y, n in sorted(counts.items()))
+        parts.append(f"{key} {min(counts)}..{max(counts)} ({per_year})")
+    for key in CATEGORY_KEYS:
+        values = Counter(word(r[key]) for r in records if r.get(key) not in (None, ""))
+        if values:
+            parts.append(f"{key}: " + ", ".join(f"{v} {n}" for v, n in values.most_common()))
+    bands = Counter(
+        b["type"] if isinstance(b.get("type"), str) and BAND.fullmatch(b["type"]) else "<other>"
+        for r in records
+        for b in r.get("bands") or []
+        if isinstance(b, dict)
+    )
+    if bands:
+        parts.append("bands: " + ", ".join(f"{v} {n}" for v, n in sorted(bands.items())))
+    return "; ".join(parts)
+
+
+def safe_shape(value: Any) -> Any:
+    """Return shape(value), with any key holding 4 or more digits in a row (a code, a date) as "<code>"."""
+    if isinstance(value, dict):
+        return {("<code>" if re.search(r"\d{4}", k) else k): safe_shape(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [safe_shape(value[0])] if value else []
+    return shape(value)
 
 
 def services_text(services: Iterable[str]) -> str:
@@ -204,6 +301,90 @@ class LoginCheckCommand(PortalCommand):
         target.write_bytes(content)
         named = f", portal name {suggested!r}" if suggested else ""
         print(f"  ok      bill PDF: newest bill ({bill.issued}) saved to {target}, {len(content) // 1024} KB{named}")
+
+
+class ReadingsCheckCommand(PortalCommand):
+    """`hera portal readings-check`: read each contract's usage and meter readings, changing nothing.
+
+    It looks at endpoints this program does not use yet, to learn what they give before
+    importing from them. Prints counts, years and categories only: no codes, serials,
+    readings or names.
+    """
+
+    name = "readings-check"
+    help = "read each contract's usage and meter readings, changing nothing (counts only)"
+    description = (
+        "Sign in to Hera's Servizi Online portal and, for every supply contract, read its details, "
+        "its usage history and its meter readings, with the GET requests the portal's own pages "
+        "make; never the one that sends a self-reading. Prints, per request, the HTTP status, the "
+        "number of entries, the years their dates cover and the counts of their categories "
+        "(actual or estimated...): no codes, serials, readings or names. Exit code 3 if a login is "
+        "refused, 4 if the portal fails before the contracts are read."
+    )
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Add --account and --fields; see Command.add_arguments."""
+        super().add_arguments(parser)
+        parser.add_argument(
+            "--fields",
+            action="store_true",
+            help="also print the field names and types of each answer (no values)",
+        )
+
+    def run(self, args: argparse.Namespace, data: DataDir) -> int:
+        """Check every account; the exit code is the worst one's."""
+        try:
+            accounts = self.accounts(args, data)
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        worst = 0
+        for account in accounts:
+            worst = max(worst, self.check(args, account, portal.PortalClient()))
+        if worst == 0:
+            print("Readings check done.")
+        return worst
+
+    def check(self, args: argparse.Namespace, account: portal.Account, client: portal.PortalClient) -> int:
+        """Read one account's contracts and print what each request gave.
+
+        Args:
+            args: The parsed command line.
+            account: The account.
+            client: The portal client.
+
+        Returns:
+            The exit code.
+        """
+        print(f"Signing in to Hera Servizi Online as {mask_email(account.credentials.email)} (account {account.name})")
+        shapes: dict[str, Any] = {}
+        try:
+            client.login(account.credentials)
+            profiles = client.profiles()
+            print(f"  ok      login; {len(profiles)} customer profile(s)")
+            number = 0
+            for profile in profiles:
+                profile_id = str(profile.get("id", ""))
+                for contract in client.contracts(profile_id):
+                    number += 1
+                    service = word(contract.get("serviceType"))
+                    print(f"  contract {number}: {service}, {word(contract.get('status'))}")
+                    shapes.setdefault(f"contract list entry ({service})", safe_shape(contract))
+                    for request in portal.reading_requests(profile_id, contract):
+                        status, answer = client.probe(request)
+                        if status != 200:
+                            print(f"    -       {request.step}: HTTP {status}")
+                            continue
+                        print(f"    ok      {request.step}: {describe(answer)}")
+                        shapes.setdefault(f"{request.step} ({service})", safe_shape(answer))
+            if not number:
+                print("  -       no supply contract")
+        except portal.PortalError as exc:
+            return self.failure(exc)
+        if args.fields:
+            print("Field structure (names and types only, no values):")
+            print(json.dumps(shapes, indent=2))
+        return 0
 
 
 class SyncCommand(PortalCommand):
