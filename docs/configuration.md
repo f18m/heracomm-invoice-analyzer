@@ -35,7 +35,7 @@ Used only when there is no `portal.toml` in the data folder: one account, named 
 | `HERA_HOST` | `127.0.0.1` | the listen address (option `--host`); the Docker image sets `0.0.0.0` |
 | `HERA_PORT` | `8080` | the listen port (option `--port`) |
 | `HERA_SYNC_AT` | none: no daily sync | the local time of the daily sync, `HH:MM` (option `--sync-at`) |
-| `HERA_INBOX` | none | a folder whose new PDFs each sync imports (option `--inbox`) |
+| `HERA_INBOX` | none | a folder whose new PDFs and ZIP files each sync imports (option `--inbox`) |
 | `HERA_UI_AUTH` | `password` | `password`: the browser asks for the UI password; `off`: no password, for a reverse proxy that does TLS and authentication itself |
 | `HERA_UI_PASSWORD_FILE` | | a file holding the UI password |
 | `HERA_UI_PASSWORD` | | the UI password, if `HERA_UI_PASSWORD_FILE` is not set |

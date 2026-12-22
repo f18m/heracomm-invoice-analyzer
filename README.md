@@ -64,7 +64,7 @@ Every setting, and the syntax of `portal.toml` for several Hera accounts, is in
 ## Use
 
 ```
-hera import ~/Documents/bollette          # PDFs, folders (searched recursively) or ZIP files
+hera import ~/Documents/bollette          # PDFs, ZIP files, or folders of them (searched recursively)
 hera supplies                             # the supplies (POD/PDR) found
 hera supplies label IT001E12345678 Casa   # a name shown instead of the code
 hera list [--utility gas] [--supply Casa] # the billed periods found
@@ -164,7 +164,7 @@ it: if Hera changes it, the command says which step broke.
 command line does, and keeps the archive up to date on its own: every day at `--sync-at`,
 and whenever you press **Sync now**, it
 
-1. imports the new PDFs dropped in the inbox folder (`--inbox`), if you set one;
+1. imports the new PDFs (and ZIP files of them) dropped in the inbox folder (`--inbox`), if you set one;
 2. downloads the new bills from the [Hera portal](#hera-portal), for every account;
 3. rebuilds the daily usage, runs the checks and rewrites the reports.
 
@@ -197,6 +197,9 @@ for the year you pick (buttons, or the ← → keys):
   them): the average of each week, with the range of those years shaded;
 - how much more or less you used, and spent, than the baseline over the same days: the latest
   weeks of a year are billed months later, so only the days billed so far count;
+- for the latest year, while not fully billed, a **year-end estimate**: the days not billed yet
+  follow the baseline, scaled by how the year has gone so far ("at this pace"), at the year's own
+  price; it is a rough guide, with no weather model behind it;
 - a running total against the baseline, the usage, cost, average price and days billed, and the
   yearly totals.
 

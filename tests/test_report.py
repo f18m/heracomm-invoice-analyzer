@@ -75,6 +75,26 @@ def test_baseline_of_the_last_three_years(four_years):
     assert (comparison.cost, comparison.baseline_cost, comparison.cost_change_eur) == (407.25, 362.0, 45.25)
 
 
+def test_latest_year_heads_for_the_baseline_at_its_own_pace(four_years):
+    """Estimate the latest year's unbilled days from the baseline, scaled by the year's pace so far."""
+    projection = four_years.baselines[2025]["3"].projection
+    # billed: 181 days at 9 kWh; the other 184 days at the baseline's 10 kWh, times 0.9
+    assert (projection.billed_quantity, projection.estimated_days) == (1629.0, 184)
+    assert (projection.estimated_quantity, projection.quantity) == (1656.0, 3285.0)
+    assert (projection.baseline_quantity, projection.change_pct) == (3650.0, -10.0)
+    assert projection.cost == 821.25  # at 2025's own price, €0.25 a kWh
+    assert projection.expected[0] == 0.0 and projection.expected[25] == 9.0 and projection.expected[51] == 72.0
+    assert sum(projection.expected) == projection.estimated_quantity
+
+
+def test_no_estimate_for_earlier_or_fully_billed_years(four_years, conn, data, tmp_path):
+    """Estimate only the latest year, and only while it is not fully billed."""
+    assert four_years.baselines[2024]["3"].projection is None  # not the latest year
+    import_bills(conn, data, tmp_path / "rest", [flat_bill(date(2025, 7, 1), date(2025, 12, 31), kwh_per_day=9.0)])
+    (report,) = ReportWriter(conn).reports()
+    assert report.baselines[2025]["3"].projection is None  # 2025 now fully billed
+
+
 def test_baseline_choices_take_the_previous_or_all_complete_years(four_years):
     """Offer the previous complete year and all of them, besides the last three."""
     assert four_years.baselines[2025]["1"].years == [2024]

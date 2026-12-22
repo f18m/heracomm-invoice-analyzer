@@ -97,6 +97,9 @@
             (at least 90% of their days billed), averaged and scaled to the week's days; the shaded band runs from the
             lowest to the highest of those years. The comparison counts only the days billed in the selected year:
             the latest weeks are billed later.</p>
+            <p><strong>Year-end estimate</strong> (latest year only, while not fully billed): the days not billed
+            yet, including any gap, get the baseline's usage scaled by how far the year runs from it so far ("at this
+            pace"), priced at the year's own average price. It is a rough guide, not a forecast of the weather.</p>
             <p><strong>Cost</strong> on the weekly charts and cards is that of the billed usage; the yearly chart also
             adds the cost-only adjustments of each year. Faded yearly bars are years with less than 90% of their days
             billed. Keys: <kbd>←</kbd> <kbd>→</kbd> change the year.</p>
@@ -219,6 +222,14 @@
                 if (cmp.weeks < FEW_WEEKS) {
                     parts.push(el('span', {}, ` Only ${cmp.weeks} week${cmp.weeks === 1 ? '' : 's'} could be compared, so read this with care.`));
                 }
+                const pr = b.projection;
+                if (pr) {
+                    const vs = pr.change_pct === null ? ''
+                        : ` (${pr.change_pct > 0 ? '+' : (pr.change_pct < 0 ? '−' : '')}${num(Math.abs(pr.change_pct))}% against the baseline's ${num(pr.baseline_quantity, 0)} ${s.unit})`;
+                    parts.push(el('br'), el('span', {},
+                        `At this pace, ${state.year} is heading for about ${num(pr.quantity, 0)} ${s.unit}${vs}` +
+                        (pr.cost !== null ? ` and about ${eur(pr.cost, 0)}.` : '.')));
+                }
             } else if (state.tooFew !== null) {
                 const n = state.tooFew;
                 parts.push(el('span', {}, `. Only ${n} week${n === 1 ? '' : 's'} billed can be set against earlier years: too few for a reliable comparison, so none is shown.`));
@@ -244,6 +255,12 @@
                 cards.push(card('Against the baseline', '–',
                     state.tooFew !== null ? `too few weeks to compare (${state.tooFew})` : `no complete year before ${state.year}`));
             }
+            const pr = b && b.projection;
+            if (pr) {
+                cards.push(card('Year-end estimate', `≈${num(pr.quantity, 0)} ${s.unit}`,
+                    (pr.cost !== null ? `≈${eur(pr.cost, 0)} · ` : '') + `${pr.estimated_days} days estimated at this pace`,
+                    pr.change_pct === null ? '' : (pr.change_pct <= 0 ? 'better' : 'worse')));
+            }
             document.getElementById('cards').replaceChildren(...cards);
         }
 
@@ -262,6 +279,14 @@
                 customdata: w.quantity.map((q, i) => [dates[i], w.days[i], w.length[i], eur(w.cost[i])]),
                 hovertemplate: `%{customdata[0]}: <b>%{y:.1f} ${s.unit}</b>, %{customdata[1]} of %{customdata[2]} days billed, cost %{customdata[3]}<extra>${state.year}</extra>`,
             }];
+            if (b && b.projection) {
+                const ex = b.projection.expected;
+                traces.push({
+                    type: 'bar', x, y: ex.map(e => e || null), name: 'Estimate, not billed yet',
+                    marker: { color, opacity: 0.25, pattern: { shape: '/', fgcolor: color, size: 6 } },
+                    hovertemplate: `estimate for the days not billed: %{y:.1f} ${s.unit}<extra></extra>`,
+                });
+            }
             if (b) {
                 traces.push(
                     { type: 'scatter', mode: 'lines', x, y: b.low, line: { width: 0 }, hoverinfo: 'skip', showlegend: false },
@@ -272,7 +297,7 @@
                 );
             }
             const layout = {
-                margin: { t: 10, r: 20, b: 50, l: 60 }, hovermode: 'x unified', bargap: 0.15,
+                margin: { t: 10, r: 20, b: 50, l: 60 }, hovermode: 'x unified', bargap: 0.15, barmode: 'stack',
                 legend: { orientation: 'h', y: 1.08 },
                 xaxis: { title: 'Week', range: [0.5, WEEKS + 0.5], fixedrange: true, tickmode: 'array',
                          tickvals: [1, 5, 9, 14, 18, 22, 27, 31, 35, 40, 44, 48, 52], gridcolor: '#f3f4f6' },
@@ -302,6 +327,15 @@
             }
             const traces = [{ type: 'scatter', mode: 'lines', x, y: mine, name: `${state.year}`, line: { color: COLORS[s.utility], width: 3 },
                               hovertemplate: `${state.year}: %{y:.0f} ${s.unit}<extra></extra>` }];
+            if (b && b.projection) {
+                // from the last billed week to week 52: billed so far, plus the estimate of the days not billed
+                const ex = b.projection.expected;
+                let e = w.quantity_total + ex.slice(0, lastWeek + 1).reduce((a, v) => a + v, 0);
+                const est = x.map((_, i) => i < lastWeek ? null : (i > lastWeek ? (e += ex[i]) : e));
+                traces.push({ type: 'scatter', mode: 'lines', x, y: est, name: 'Estimate at this pace',
+                              line: { color: COLORS[s.utility], dash: 'dot', width: 3 },
+                              hovertemplate: `estimate: %{y:.0f} ${s.unit}<extra></extra>` });
+            }
             if (b) traces.push(
                 { type: 'scatter', mode: 'lines', x, y: base, name: 'Baseline, same days', line: { color: '#374151', dash: 'dash', width: 2 },
                   hovertemplate: `baseline, same days: %{y:.0f} ${s.unit}<extra></extra>` },
@@ -316,7 +350,7 @@
             }, PLOT_CONFIG);
         }
 
-        function yearsChart(s) {
+        function yearsChart(s, b) {
             const t = s.totals;
             const x = t.map(r => String(r.year));
             const color = COLORS[s.utility];
@@ -329,6 +363,10 @@
                 { type: 'scatter', mode: 'lines+markers', x, y: t.map(r => r.quantity), name: `Usage (${s.unit})`, yaxis: 'y2',
                   line: { color: '#374151', width: 2 }, marker: { size: 8, color: t.map(r => r.complete ? '#374151' : '#d1d5db') },
                   hovertemplate: `%{x}: %{y:,.0f} ${s.unit}<extra></extra>` },
+                ...(b && b.projection ? [{
+                    type: 'scatter', mode: 'markers', x: [String(state.year)], y: [b.projection.quantity], yaxis: 'y2',
+                    name: 'Year-end estimate', marker: { symbol: 'diamond-open', size: 14, color: '#374151', line: { width: 2 } },
+                    hovertemplate: `%{x}: estimate %{y:,.0f} ${s.unit}<extra></extra>` }] : []),
             ], {
                 margin: { t: 10, r: 70, b: 40, l: 70 }, hovermode: 'x unified', legend: { orientation: 'h', y: 1.12 },
                 xaxis: { type: 'category' },
@@ -351,7 +389,7 @@
             renderSummary(s, w, b);
             weeksChart(s, w, b);
             cumulativeChart(s, w, b);
-            yearsChart(s);
+            yearsChart(s, b);
             writeHash();
         }
 
