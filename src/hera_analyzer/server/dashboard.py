@@ -8,22 +8,20 @@ from pathlib import Path
 
 from hera_analyzer.jobs import SyncRunStore
 from hera_analyzer.models import Severity
-from hera_analyzer.report import WEEKLY_PAGE, YEARLY_PAGE, ReportWriter
+from hera_analyzer.report import PAGE, UTILITY_TITLE, ReportWriter, tab_key
 
 
 @dataclass(frozen=True, slots=True)
 class ReportLink:
-    """The report pages of one supply.
+    """A supply's tab of the report page.
 
     Attributes:
         label: The supply's utility and name, for people.
-        folder: Its folder under the report folder.
-        pages: The page file names that exist.
+        href: The page's address with the tab selected, e.g. /reports/index.html#gas-3.
     """
 
     label: str
-    folder: str
-    pages: tuple[str, ...]
+    href: str
 
 
 class Dashboard:
@@ -80,11 +78,10 @@ class Dashboard:
         return SyncRunStore(self.conn).recent(limit)
 
     def reports(self) -> list[ReportLink]:
-        """Return the report pages written so far, one entry per supply."""
-        links = []
-        for supply in ReportWriter(self.conn).supplies():
-            folder = ReportWriter.folder_name(supply)
-            pages = tuple(p for p in (WEEKLY_PAGE, YEARLY_PAGE) if (self.report_dir / folder / p).is_file())
-            if pages:
-                links.append(ReportLink(f"{supply['utility']} {supply['name']}", folder, pages))
-        return links
+        """Return a link to each supply's tab of the report page; none before the page is written."""
+        if not (self.report_dir / PAGE).is_file():
+            return []
+        return [
+            ReportLink(f"{UTILITY_TITLE[s['utility']]} {s['name']}", f"/reports/{PAGE}#{tab_key(s)}")
+            for s in ReportWriter(self.conn).supplies()
+        ]

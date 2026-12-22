@@ -22,7 +22,7 @@ src/hera_analyzer/
                   holds the helpers shared by the Hera layouts
   analysis.py     DailyUsage: daily usage table rebuilt from the periods
   checks.py       Checker and one Check class per check (gaps, overlaps, prices, partial reads)
-  report.py       ReportWriter: HTML reports (templates/*.j2)
+  report.py       ReportWriter, SupplyReportBuilder: the HTML report page (templates/*.j2)
   export.py       CsvExporter, PdfExporter
   portal.py       PortalClient: Hera portal API client
   sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive

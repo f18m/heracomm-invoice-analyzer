@@ -17,11 +17,11 @@ class ReportCommand(Command):
     """`hera report`: write the HTML pages of each supply."""
 
     name = "report"
-    help = "Write the weekly and yearly HTML pages of each supply."
+    help = "Write the HTML report: one page, a tab per supply, with each year against earlier years."
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add the output folder and the filters; see Command.add_arguments."""
-        parser.add_argument("--out", help="output folder (default: <data-dir>/report); one subfolder per supply")
+        parser.add_argument("--out", help="output folder (default: <data-dir>/report); the page is index.html")
         parser.add_argument("--utility", choices=UTILITIES, help="only this utility's supplies")
         parser.add_argument("--supply", help="only this supply (POD/PDR code or label)")
 
