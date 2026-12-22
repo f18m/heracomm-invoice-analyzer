@@ -137,6 +137,28 @@ def summarize(records: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
+def has_list(answer: Any) -> bool:
+    """Return whether an answer is a list of records, or holds one under "list"."""
+    return isinstance(answer, list) or (isinstance(answer, dict) and "list" in answer)
+
+
+# a media type fit to print: "application/json", "application/vnd.ms-excel"...
+MEDIA_TYPE = re.compile(r"[a-z]+/[a-z0-9.+-]{1,60}")
+
+
+def probe_text(probe: portal.Probe) -> str:
+    """Describe a successful probe with counts only (see describe), and how its pages were read."""
+    if probe.answer is None:
+        media = probe.content_type if MEDIA_TYPE.fullmatch(probe.content_type) else "<other>"
+        return f"not JSON ({media}, {human_size(probe.size)})" if probe.size else "empty answer"
+    text = describe(probe.answer)
+    if probe.pages > 1:
+        text += f"; {probe.pages} pages"
+    if probe.more:
+        text += "; more pages not read"
+    return text
+
+
 def safe_shape(value: Any) -> Any:
     """Return shape(value), with any key holding 4 or more digits in a row (a code, a date) as "<code>"."""
     if isinstance(value, dict):
@@ -315,8 +337,9 @@ class ReadingsCheckCommand(PortalCommand):
     help = "read each contract's usage and meter readings, changing nothing (counts only)"
     description = (
         "Sign in to Hera's Servizi Online portal and, for every supply contract, read its details, "
-        "its usage history and its meter readings, with the GET requests the portal's own pages "
-        "make; never the one that sends a self-reading. Prints, per request, the HTTP status, the "
+        "its usage history and its meter readings from every source the portal has (turbobilling, "
+        "the reading archive and its Excel export, each meter's last reading), with GET requests "
+        "only; never the one that sends a self-reading. Prints, per request, the HTTP status, the "
         "number of entries, the years their dates cover and the counts of their categories "
         "(actual or estimated...): no codes, serials, readings or names. Exit code 3 if a login is "
         "refused, 4 if the portal fails before the contracts are read."
@@ -357,7 +380,9 @@ class ReadingsCheckCommand(PortalCommand):
             The exit code.
         """
         print(f"Signing in to Hera Servizi Online as {mask_email(account.credentials.email)} (account {account.name})")
+        # the field structure of each step and service, from its first answer with entries if any
         shapes: dict[str, Any] = {}
+        empty: set[str] = set()
         try:
             client.login(account.credentials)
             profiles = client.profiles()
@@ -371,12 +396,18 @@ class ReadingsCheckCommand(PortalCommand):
                     print(f"  contract {number}: {service}, {word(contract.get('status'))}")
                     shapes.setdefault(f"contract list entry ({service})", safe_shape(contract))
                     for request in portal.reading_requests(profile_id, contract):
-                        status, answer = client.probe(request)
-                        if status != 200:
-                            print(f"    -       {request.step}: HTTP {status}")
+                        probe = client.probe(request)
+                        if probe.status != 200:
+                            print(f"    -       {request.step}: HTTP {probe.status}")
                             continue
-                        print(f"    ok      {request.step}: {describe(answer)}")
-                        shapes.setdefault(f"{request.step} ({service})", safe_shape(answer))
+                        print(f"    ok      {request.step}: {probe_text(probe)}")
+                        key = f"{request.step} ({service})"
+                        if probe.answer is not None and (key not in shapes or key in empty):
+                            shapes[key] = safe_shape(probe.answer)
+                            if not entries(probe.answer)[1] and has_list(probe.answer):
+                                empty.add(key)
+                            else:
+                                empty.discard(key)
             if not number:
                 print("  -       no supply contract")
         except portal.PortalError as exc:

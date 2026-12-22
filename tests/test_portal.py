@@ -63,7 +63,8 @@ class FakePortal:
         self.calls.append((method, url, headers, body))
         path = url.removeprefix(portal.API_BASE).split("?")[0]
         if path in self.overrides:
-            return self.overrides[path]
+            answer = self.overrides[path]
+            return answer(url) if callable(answer) else answer
         if path == "auth/v1/login":
             return self.login_reply
         if headers.get("Authorization") != f"Bearer {TOKEN}":
@@ -284,10 +285,12 @@ READING_CONTRACTS = {
             "status": "ACTIVE",
             "pod": "IT001E99999991",
             "address": "Via Finta 1",
+            "meters": [{"id": "M-55555", "serial": "SN44444"}, {"serial": "no id: no request"}],
         },
         {"id": "C-200", "serviceType": "GAS", "status": "ACTIVE", "pod": "88888888888881"},
         {"id": "C-300", "serviceType": "WATER", "status": "CLOSED", "pod": "W-7777"},
         {"id": "C-400", "serviceType": "ENVIRONMENT", "status": "ACTIVE"},
+        {"id": "C-500", "serviceType": "GAS", "status": "DEACTIVE", "pod": "88888888888882"},
     ]
 }
 ELECTRIC_READINGS = {
@@ -321,6 +324,35 @@ GAS_READINGS = {
         }
     ]
 }
+# the reading archive, as the portal gives it for water
+GAS_ARCHIVE = {
+    "list": [
+        {
+            "type": "REAL",
+            "channel": "DEALER",
+            "contractId": "C-500",
+            "meterId": "M-66666",
+            "measurements": [{"type": "GAS", "bands": [{"type": "F0", "value": 7531}], "value": 7531}],
+            "date": 1704067200000,
+            "status": "VALID",
+        }
+    ],
+    "hasNext": False,
+}
+LAST_READING = {"meterId": "M-55555", "date": 1767225600000, "type": "REAL", "measurements": [{"value": 8642}]}
+XLS = b"\xd0\xcf\x11\xe0 made-up spreadsheet"
+
+
+def usage_pages(url):
+    """Answer the usage of C-100 in two pages of one entry each."""
+    page = int(url.split("pageNumber=")[1].split("&")[0])
+    entry = {"documentId": f"D-9999{page}", "usageFromDate": 1735689600000 + page, "readType": "REAL"}
+    return reply(200, {"list": [entry], "hasNext": page == 0, "total": 2})
+
+
+def gas_archive(url):
+    """Answer an empty archive for C-200 and a reading for C-500."""
+    return reply(200, GAS_ARCHIVE if "contractId=C-500" in url else {"list": [], "hasNext": False})
 
 
 @pytest.fixture
@@ -331,10 +363,15 @@ def readings_portal(portal_env):
         {
             f"{base}/contract/list": reply(200, READING_CONTRACTS),
             f"{base}/contract/C-100": reply(200, {"id": "C-100", "meters": [{"serial": "SN44444"}]}),
-            f"{base}/contract/C-100/usage": reply(200, {"list": [], "hasNext": False}),
+            f"{base}/contract/C-100/usage": usage_pages,
             f"{base}/contract/C-200/usage": reply(404, {"message": "not found"}),
+            f"{base}/contract/C-100/meter/M-55555/read/last": reply(200, LAST_READING),
             f"{base}/read/turbobilling/electric": reply(200, ELECTRIC_READINGS),
             f"{base}/read/turbobilling/gas": reply(200, GAS_READINGS),
+            f"{base}/read/archive/GAS": gas_archive,
+            f"{base}/read/archive/ELECTRIC/export/xls": reply(
+                200, raw=XLS, headers={"content-type": "application/vnd.ms-excel"}
+            ),
             f"{base}/read/archive/WATER": reply(200, {"IT001E99999991": {"x": 1}, "list": []}),
             "mw/v1/profile/P-2/contract/list": reply(200, {"list": []}),
         }
@@ -343,32 +380,51 @@ def readings_portal(portal_env):
 
 
 def test_readings_check_prints_counts_years_and_categories_only(readings_portal, capsys):
-    """Print, per contract and request, counts, years and categories, and no code, serial or reading."""
+    """Print, per contract and source, counts, years and categories, and no code, serial or reading."""
     assert main(["portal", "readings-check", "--fields"]) == 0
     out = capsys.readouterr().out
     assert "contract 1: ELECTRIC, ACTIVE" in out
     assert (
-        "ok      readings: 2 entries; measurementDate 2025..2026 (2025:1, 2026:1); dataType: EFFETTIVA 1, STIMATA 1;"
-        " measurementStateDecod: Validata 1, <other> 1; bands: F1 2, F2 1" in out
+        "ok      turbobilling readings: 2 entries; measurementDate 2025..2026 (2025:1, 2026:1); "
+        "dataType: EFFETTIVA 1, STIMATA 1; measurementStateDecod: Validata 1, <other> 1; bands: F1 2, F2 1" in out
     )
-    assert "ok      usage: no entries" in out
+    assert "ok      usage: 2 entries; usageFromDate 2025..2025 (2025:2); readType: REAL 2; 2 pages" in out
     assert "ok      contract: a record of 2 field(s); list meters: 1 entry" in out
-    assert "ok      readings: no entries" in out  # water: an empty list, beside a key that is a code
+    assert "-       archive readings: HTTP 404" in out
+    assert "ok      archive export: not JSON (application/vnd.ms-excel, " in out
+    assert "ok      last reading: a record of 4 field(s); list measurements: 1 entry" in out
+    assert out.count("last reading:") == 1  # a meter without an id is not asked for
+    assert "ok      archive readings: no entries" in out  # water: an empty list, beside a key that is a code
     assert "contract 2: GAS, ACTIVE" in out and "-       usage: HTTP 404" in out
-    assert "ok      readings: 1 entry; measurementDate 2025..2025 (2025:1); readType: EFFETTIVA 1" in out
+    assert "ok      turbobilling readings: 1 entry; measurementDate 2025..2025 (2025:1); readType: EFFETTIVA 1" in out
+    assert (
+        "ok      archive readings: 1 entry; date 2024..2024 (2024:1); type: REAL 1; status: VALID 1; channel: DEALER 1"
+        in out
+    )
     assert "contract 3: WATER, CLOSED" in out
     assert "contract 4: ENVIRONMENT, ACTIVE" in out
+    assert "contract 5: GAS, DEACTIVE" in out
+    fields = json.loads(out[out.index("{") : out.rindex("}") + 1])
+    assert fields["archive readings (GAS)"]["list"][0]["meterId"] == "str"  # C-500's, not C-200's empty one
+    assert fields["usage (ELECTRIC)"]["list"][0]["documentId"] == "str"
     assert '"installedMeterSerialNumber": "str"' in out and '"<code>"' in out
     assert "Readings check done." in out
     for private in (
         "IT001E99999991",
         "88888888888881",
+        "88888888888882",
         "W-7777",
         "SN55555",
         "SN44444",
+        "M-55555",
+        "M-66666",
+        "D-9999",
         "9876",
         "4321",
+        "7531",
+        "8642",
         "C-100",
+        "C-500",
         "Via Finta",
         "P-1",
         "Lotto",
@@ -388,19 +444,52 @@ def test_readings_check_sends_nothing_but_reads(readings_portal):
     assert not [url for _, url, *_ in calls if url.split("?")[0].endswith("/read")]
     gas = next(url for _, url, *_ in calls if "/read/turbobilling/gas" in url)
     assert "pdr=88888888888881" in gas and "contractId=C-200" in gas
+    export = next(headers for _, url, headers, _ in calls if "/export/xls" in url)
+    assert export["Accept"] == "*/*"
 
 
 def test_reading_requests_per_service():
-    """Read electricity and gas by POD/PDR, water from the archive; other services get no readings."""
+    """Ask every source that may apply: turbobilling by POD/PDR, every archive, every meter."""
     steps = {
-        c["serviceType"]: [r.path.rsplit("/", 2)[-2:] for r in portal.reading_requests("P-1", c)]
+        c["id"]: [(r.step, r.path.split("/P-1/")[1]) for r in portal.reading_requests("P-1", c)]
         for c in READING_CONTRACTS["list"]
     }
-    assert steps["ELECTRIC"][-1] == ["turbobilling", "electric"]
-    assert steps["GAS"][-1] == ["turbobilling", "gas"]
-    assert steps["WATER"][-1] == ["archive", "WATER"]
-    assert len(steps["ENVIRONMENT"]) == 2  # the contract and its usage only
+    assert steps["C-100"][2:] == [
+        ("turbobilling readings", "read/turbobilling/electric"),
+        ("archive readings", "read/archive/ELECTRIC"),
+        ("archive export", "read/archive/ELECTRIC/export/xls"),
+        ("last reading", "contract/C-100/meter/M-55555/read/last"),
+    ]
+    assert [path for _, path in steps["C-200"][2:]] == [
+        "read/turbobilling/gas",
+        "read/archive/GAS",
+        "read/archive/GAS/export/xls",
+    ]
+    assert [path for _, path in steps["C-300"][2:]] == ["read/archive/WATER", "read/archive/WATER/export/xls"]
+    assert [step for step, _ in steps["C-400"]] == ["contract", "usage"]
+    no_code = portal.reading_requests("P-1", {"id": "C-9", "serviceType": "ELECTRIC"})
+    assert [r.step for r in no_code] == ["contract", "usage", "archive readings", "archive export"]
     assert portal.reading_requests("P-1", {"serviceType": "GAS"}) == []
+
+
+def test_probe_reads_pages_up_to_the_limit():
+    """Join the pages of a paged answer while it says hasNext, and stop at MAX_PROBE_PAGES."""
+
+    def endless(url):
+        page = int(url.split("pageNumber=")[1].split("&")[0])
+        return reply(200, {"list": [{"n": page}], "hasNext": True, "total": 999})
+
+    fake = FakePortal(overrides={"mw/v1/u": endless})
+    probe = logged_in(fake).probe(portal.ReadRequest("usage", "mw/v1/u", {"pageNumber": "0", "pageSize": "1"}))
+    assert probe.status == 200 and probe.pages == portal.MAX_PROBE_PAGES and probe.more
+    assert [e["n"] for e in probe.answer["list"]] == list(range(portal.MAX_PROBE_PAGES))
+    assert probe.answer["total"] == 999
+
+    fake.overrides["mw/v1/u"] = lambda url: (
+        reply(200, {"list": [{"n": 0}], "hasNext": True}) if "pageNumber=0" in url else reply(500, {})
+    )
+    probe = logged_in(fake).probe(portal.ReadRequest("usage", "mw/v1/u", {"pageNumber": "0", "pageSize": "1"}))
+    assert (probe.status, probe.pages, probe.more, len(probe.answer["list"])) == (200, 1, True, 1)
 
 
 def test_readings_check_exit_codes(readings_portal, capsys):

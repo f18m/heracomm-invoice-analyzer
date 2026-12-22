@@ -356,22 +356,65 @@ class ReadRequest:
     """One read-only API request about a supply contract, for `hera portal readings-check`.
 
     Attributes:
-        step: What it reads, for people (e.g. "gas readings").
+        step: What it reads, for people (e.g. "archive readings").
         path: The API path.
-        params: The query parameters.
+        params: The query parameters; with "pageNumber" the answer comes in pages.
+        accept: The Accept header, when the answer is not JSON (an export).
     """
 
     step: str
     path: str
     params: dict[str, str] = field(default_factory=dict)
+    accept: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Probe:
+    """The answer to a ReadRequest.
+
+    Attributes:
+        status: The HTTP status (of the first page).
+        answer: The JSON answer, its pages' "list" joined; None when it is not JSON.
+        content_type: The answer's media type, e.g. "application/json".
+        size: The size of the answer in bytes, all pages.
+        pages: How many pages were read.
+        more: Whether pages are left unread (MAX_PROBE_PAGES reached, or a page failed).
+    """
+
+    status: int
+    answer: Any
+    content_type: str
+    size: int
+    pages: int = 1
+    more: bool = False
+
+
+# pages of one answer read at most by PortalClient.probe (50 entries each)
+MAX_PROBE_PAGES = 20
+
+# the reading archive of each service, as the portal names it in read/archive/{name}
+READING_ARCHIVES = (
+    (("ELE",), "ELECTRIC"),
+    (("GAS",), "GAS"),
+    (("WATER", "ACQUA"), "WATER"),
+    (("HEAT", "TELERISC"), "HEATING"),
+)
 
 
 def reading_requests(profile_id: str, contract: dict[str, Any]) -> list[ReadRequest]:
     """Return the requests that read a contract's details, usage and meter readings.
 
-    They are the GETs the portal's own pages make: the contract, its usage history, and the
-    meter readings of its service (electricity and gas by POD/PDR, water from the reading
-    archive). The portal's POST to .../read sends a self-reading to Hera: it is never made.
+    The portal has several sources of readings, and which ones hold data depends on the
+    supply (distributor, meter, offer), not only on the service: each is asked for every
+    contract it may apply to. They are GETs the portal's own pages make, or made on the
+    portal before (the archive of electricity and gas, and its Excel export):
+
+    - the contract, and its usage history (one entry per billed period);
+    - electricity and gas: the "turbobilling" readings, by POD/PDR;
+    - every service: the reading archive, and its Excel export;
+    - every meter of the contract: its last reading.
+
+    The portal's POST to .../read sends a self-reading to Hera: it is never made.
 
     Args:
         profile_id: The customer profile's id.
@@ -388,22 +431,27 @@ def reading_requests(profile_id: str, contract: dict[str, Any]) -> list[ReadRequ
     code = contract.get("pod") or (contract.get("activationTracking") or {}).get("podPdr")
     service = str(contract.get("serviceType") or "").upper()
     base = f"mw/v1/profile/{profile}"
+    by_contract = {"contractId": contract_id}
     requests = [
         ReadRequest("contract", f"{base}/contract/{quoted}"),
         ReadRequest("usage", f"{base}/contract/{quoted}/usage", {"pageNumber": "0", "pageSize": "50"}),
     ]
     if service.startswith("ELE") and code:
-        requests.append(
-            ReadRequest("readings", f"{base}/read/turbobilling/electric", {"pod": str(code), "contractId": contract_id})
-        )
+        turbo = {"pod": str(code), **by_contract}
+        requests.append(ReadRequest("turbobilling readings", f"{base}/read/turbobilling/electric", turbo))
     elif service.startswith("GAS") and code:
+        turbo = {"pdr": str(code), **by_contract}
+        requests.append(ReadRequest("turbobilling readings", f"{base}/read/turbobilling/gas", turbo))
+    archive = next((name for prefixes, name in READING_ARCHIVES if service.startswith(prefixes)), None)
+    if archive:
+        requests.append(ReadRequest("archive readings", f"{base}/read/archive/{archive}", by_contract))
         requests.append(
-            ReadRequest("readings", f"{base}/read/turbobilling/gas", {"pdr": str(code), "contractId": contract_id})
+            ReadRequest("archive export", f"{base}/read/archive/{archive}/export/xls", by_contract, accept="*/*")
         )
-    elif service.startswith(("WATER", "ACQUA")):
-        requests.append(ReadRequest("readings", f"{base}/read/archive/WATER", {"contractId": contract_id}))
-    elif service.startswith(("HEAT", "TELERISC")):
-        requests.append(ReadRequest("readings", f"{base}/read/archive/HEATING", {"contractId": contract_id}))
+    for meter in contract.get("meters") or []:
+        if isinstance(meter, dict) and meter.get("id") not in (None, ""):
+            meter_id = urllib.parse.quote(str(meter["id"]).strip(), safe="")
+            requests.append(ReadRequest("last reading", f"{base}/contract/{quoted}/meter/{meter_id}/read/last"))
     return requests
 
 
@@ -646,26 +694,49 @@ class PortalClient:
         data = self._json("contracts", self._call("contracts", "GET", path))
         return [c for c in data.get("list") or [] if isinstance(c, dict)]
 
-    def probe(self, request: ReadRequest) -> tuple[int, Any]:
+    def probe(self, request: ReadRequest) -> Probe:
         """Send one read-only request and return its answer, whatever its status.
 
         Only GETs are sent: this is how `hera portal readings-check` looks at endpoints
-        whose answers are not known yet.
+        whose answers are not known yet. A paged answer is read while it says `hasNext`,
+        up to MAX_PROBE_PAGES pages, and its lists are joined.
 
         Args:
             request: The request.
 
         Returns:
-            The HTTP status, and the JSON answer (None when it is not JSON).
+            The answer.
 
         Raises:
             PortalError: If the portal cannot be reached.
         """
-        response = self._call(request.step, "GET", request.path, params=request.params)
+        response = self._call(request.step, "GET", request.path, params=request.params, accept=request.accept)
+        content_type = response.headers.get("content-type", "").split(";")[0].strip()
+        size = len(response.body)
         try:
-            return response.status, response.json()
+            answer = response.json()
         except ValueError:
-            return response.status, None
+            return Probe(response.status, None, content_type, size)
+        if response.status != 200 or "pageNumber" not in request.params or not isinstance(answer, dict):
+            return Probe(response.status, answer, content_type, size)
+        records = list(answer.get("list") or [])
+        more = bool(answer.get("hasNext"))
+        pages = 1
+        page: Any
+        while more and pages < MAX_PROBE_PAGES:
+            params = {**request.params, "pageNumber": str(int(request.params["pageNumber"]) + pages)}
+            response = self._call(request.step, "GET", request.path, params=params, accept=request.accept)
+            try:
+                page = response.json() if response.status == 200 else None
+            except ValueError:
+                page = None
+            if not isinstance(page, dict):
+                break
+            records.extend(page.get("list") or [])
+            size += len(response.body)
+            pages += 1
+            more = bool(page.get("hasNext"))
+        return Probe(200, {**answer, "list": records}, content_type, size, pages, more)
 
     def bills(self, profile_id: str, since: date | None = None) -> tuple[list[Bill], dict[str, Any]]:
         """Return the bills of one customer profile, as the portal's bill page asks for them.

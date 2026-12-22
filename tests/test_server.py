@@ -422,3 +422,10 @@ def test_ui_auth_can_be_turned_off_for_a_reverse_proxy(monkeypatch, data, capsys
     assert main(["--data-dir", str(data.root), "serve"]) == 2
     assert "HERA_UI_AUTH must be 'password' or 'off'" in capsys.readouterr().err
     assert ui_auth_off({}) is False and ui_auth_off({"HERA_UI_AUTH": "Password"}) is False
+
+
+def test_the_shell_hera_variables_do_not_reach_the_tests():
+    """See no HERA_* variable of the shell running pytest (conftest.no_hera_environment)."""
+    import os
+
+    assert not [name for name in os.environ if name.startswith("HERA_")]

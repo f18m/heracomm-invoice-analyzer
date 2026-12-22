@@ -148,9 +148,12 @@ hera portal sync               # download the missing bills and import them
   `login-check --fields` prints the structure of the portal's records (names and types, no
   values); `login-check --pdf DIR` downloads the newest bill.
 - **Meter readings (preview).** `readings-check [--fields]` reads, for every supply contract,
-  its usage history and meter readings, which a later version may import to fill the gaps
-  between bills. It prints counts, the years covered and the kinds of reading (actual or
-  estimated) only; it never sends a self-reading.
+  its usage history and its meter readings, which a later version may import to fill the gaps
+  between bills. Which sources hold data depends on the supply (distributor, meter, offer), so
+  it asks every one that may apply: the "turbobilling" readings (electricity, gas), the reading
+  archive and its Excel export (every service), and each meter's last reading. It prints counts,
+  the years covered and the kinds of reading (actual or estimated) only, and it never sends a
+  self-reading. If you run it, sharing its output in an issue helps tell which sources to import.
 - **Exit codes.** 3: a login was refused (the message says why); 4: the portal or a download
   failed. Other accounts are still synced.
 
