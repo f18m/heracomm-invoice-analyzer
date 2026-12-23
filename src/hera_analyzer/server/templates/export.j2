@@ -18,4 +18,22 @@
     {% endfor %}
   </ul>
 </section>
+<section class="box">
+  <h2>Grafana</h2>
+  <p>Grafana can chart the database directly; there is nothing to export.</p>
+  <ul>
+    <li>With the Docker Compose bundle, Grafana already runs on port 3000 (first login <code>admin</code>/<code>admin</code>),
+      with this database as its datasource and the dashboard <strong>hera: usage and costs</strong>.</li>
+    <li>With a Grafana of your own: install the SQLite plugin
+      (<a href="https://github.com/fr-ser/grafana-sqlite-datasource" target="_blank" rel="noopener noreferrer"><code>frser-sqlite-datasource</code></a>),
+      give Grafana access to the database file <code>{{ db_path }}</code> (the path as this server sees it;
+      in Docker, <code>hera.db</code> in the folder mounted on <code>/data</code>), add a datasource of type SQLite with that path
+      and import the dashboard <code>docker/grafana/provisioning/dashboards/hera/hera.json</code> (in the repository
+      and in the release bundle). The plugin only reads, but give it the folder read-write: in WAL mode SQLite
+      creates <code>hera.db-shm</code> next to the database even to read.</li>
+    <li>For your own panels, query the <code>v_*</code> views, the stable interface listed in the README;
+      time columns must be unix seconds, e.g. <code>CAST(strftime('%s', week_start) AS INTEGER) AS time</code>.</li>
+  </ul>
+  <p><a href="{{ project_url }}#grafana" target="_blank" rel="noopener noreferrer">More in the README</a></p>
+</section>
 {% endblock %}
