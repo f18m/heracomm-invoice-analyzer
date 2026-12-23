@@ -57,3 +57,23 @@ class DocumentSource(StrEnum):
     FOLDER = "folder"
     PORTAL = "portal"
     EMAIL = "email"
+
+
+class ReadingKind(StrEnum):
+    """Whether a meter reading or a portal usage entry was read on the meter or estimated."""
+
+    ACTUAL = "actual"
+    ESTIMATED = "estimated"
+    UNKNOWN = "unknown"
+
+
+class UsageSource(StrEnum):
+    """Where a day of daily_usage comes from: a bill, or the portal where no bill covers it."""
+
+    BILL = "bill"
+    USAGE_HISTORY = "usage_history"
+    METER_READINGS = "meter_readings"
+
+
+# the unit of each utility on Hera's bills (and of its readings: gas meters count m3, taken as Smc)
+UTILITY_UNIT = {Utility.ELECTRICITY: "kWh", Utility.GAS: "Smc", Utility.WATER: "mc"}

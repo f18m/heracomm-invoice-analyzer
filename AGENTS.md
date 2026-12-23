@@ -26,6 +26,8 @@ src/hera_analyzer/
   export.py       CsvExporter, PdfExporter
   portal.py       PortalClient: Hera portal API client
   sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive
+  readings.py     ReadingStore: portal meter readings and usage history; GapFiller: the days
+                  no bill covers, filled from them into daily_usage
   jobs.py         SyncJob (inbox import + portal sync + checks + reports; its lock also keeps the
                   web UI's actions apart from a sync), SyncProgress, SyncRunStore
   notify.py       notifications after a sync run: RunNotices builds them, AppriseNotifier sends

@@ -23,7 +23,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -96,8 +96,12 @@ class YearWeeks:
         days_billed: Days of the year covered by a bill.
         days_in_year: 365 or 366.
         quantity_total: Usage over the billed days.
-        cost_total: Cost of the weeks whose cost is known.
-        cost_weeks_quantity: Usage of those same weeks, for the average price.
+        cost_total: Cost of the billed days; when a bill lacks its cost, of the weeks whose
+            cost is known.
+        cost_weeks_quantity: Usage of those same days (or weeks), for the average price.
+        filled: Per week, the usage of its days no bill covers that the portal's usage history
+            or meter readings filled (included in quantity); None for none.
+        days_filled: Days of the year filled so (included in days and days_billed).
     """
 
     year: int
@@ -112,6 +116,8 @@ class YearWeeks:
     quantity_total: float
     cost_total: float | None
     cost_weeks_quantity: float
+    filled: list[float | None] = field(default_factory=list)
+    days_filled: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,10 +302,20 @@ class SupplyReportBuilder:
                 (supply_id,),
             ).fetchall()
         )
+        # the cost and usage of each year's billed days, when every bill has its cost
+        billed_cost = {
+            r["year"]: (r["cost_eur"], r["quantity"] - r["quantity_filled"])
+            for r in self.conn.execute(
+                "SELECT year, cost_eur, quantity, quantity_filled FROM v_yearly_usage"
+                " WHERE supply_id = ? AND cost_eur IS NOT NULL",
+                (supply_id,),
+            )
+        }
         years = {}
         for year, by_week in sorted(rows.items()):
             quantity: list[float | None] = []
             cost: list[float | None] = []
+            filled: list[float | None] = []
             days, length, start = [], [], []
             cost_total, cost_quantity, any_cost = 0.0, 0.0, False
             for week in range(1, WEEKS + 1):
@@ -310,10 +326,14 @@ class SupplyReportBuilder:
                 quantity.append(round_qty(row["quantity"]) if row else None)
                 cost.append(round_eur(row["cost_eur"]) if row else None)
                 days.append(row["days_covered"] if row else 0)
+                filled.append(round_qty(row["quantity_filled"]) if row and row["days_filled"] else None)
                 if row and row["cost_eur"] is not None:
                     cost_total += row["cost_eur"]
                     cost_quantity += row["quantity"]
                     any_cost = True
+            if year in billed_cost:
+                cost_total, cost_quantity = billed_cost[year]
+                any_cost = True
             years[year] = YearWeeks(
                 year,
                 quantity,
@@ -327,6 +347,8 @@ class SupplyReportBuilder:
                 round(sum(r["quantity"] for r in by_week.values()), 3),
                 round_eur(cost_total) if any_cost else None,
                 round(cost_quantity, 3),
+                filled,
+                sum(r["days_filled"] for r in by_week.values()),
             )
         return years
 

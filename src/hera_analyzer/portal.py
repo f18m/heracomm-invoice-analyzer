@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 import urllib.error
 import urllib.parse
@@ -26,6 +27,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hera_analyzer import __version__
+from hera_analyzer.models import ReadingKind, Utility
 
 API_BASE = "https://myhera.gruppohera.it/api/"
 PORTAL_ORIGIN = "https://servizionlineb2c.gruppohera.it"
@@ -455,6 +457,177 @@ def reading_requests(profile_id: str, contract: dict[str, Any]) -> list[ReadRequ
     return requests
 
 
+# --- meter readings and usage history -------------------------------------------------
+
+# how the portal says a reading or a usage entry was taken
+READING_KINDS = {
+    "REAL": ReadingKind.ACTUAL,
+    "EFFETTIVA": ReadingKind.ACTUAL,
+    "ACTUAL": ReadingKind.ACTUAL,
+    "ESTIMATED": ReadingKind.ESTIMATED,
+    "STIMATA": ReadingKind.ESTIMATED,
+}
+
+
+def reading_kind(value: object) -> ReadingKind:
+    """Return the kind of a reading from the portal's type (REAL, ESTIMATED, EFFETTIVA...)."""
+    return READING_KINDS.get(str(value or "").strip().upper(), ReadingKind.UNKNOWN)
+
+
+@dataclass(frozen=True, slots=True)
+class MeterReading:
+    """What a meter's register showed on a day, as the portal lists it.
+
+    Attributes:
+        meter_id: The meter (personal data: never print it).
+        read_on: The day of the reading.
+        kind: Read on the meter, or estimated.
+        value: The register: the total of all bands.
+        bands: The register per time band (F1, F2...), when the portal gives them.
+        source: Where it was listed: "archive" or "turbobilling".
+    """
+
+    meter_id: str
+    read_on: date
+    kind: ReadingKind
+    value: float
+    bands: tuple[tuple[str, float], ...]
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
+class UsageEntry:
+    """One billed period of the portal's usage history (contract/{id}/usage).
+
+    Attributes:
+        document_ref: The portal's id of the bill it comes from ("" when missing).
+        start: Its first day.
+        end: Its last day.
+        quantity: The consumption of the period.
+        kind: Whether the bill read the meter or estimated.
+    """
+
+    document_ref: str
+    start: date
+    end: date
+    quantity: float
+    kind: ReadingKind
+
+
+def _register(measurements: object) -> tuple[float, tuple[tuple[str, float], ...]] | None:
+    """Return the register value and bands of a reading's measurements.
+
+    A reading can hold several measurements (active and reactive energy, power): the first
+    one that is not reactive energy or power is the consumption register. Its value is the
+    measurement's own, else the sum of its bands.
+    """
+    if not isinstance(measurements, list):
+        return None
+    for m in measurements:
+        if not isinstance(m, dict) or re.search(r"REAT|POT", str(m.get("type") or "").upper()):
+            continue
+        bands = tuple(
+            (str(b.get("type") or ""), v)
+            for b in m.get("bands") or []
+            if isinstance(b, dict) and (v := _number(b.get("value"))) is not None
+        )
+        value = _number(m.get("value"))
+        if value is None and bands:
+            value = sum(v for _, v in bands)
+        if value is not None:
+            return value, bands
+    return None
+
+
+def archive_readings(data: object) -> list[MeterReading]:
+    """Read the reading archive's answer (read/archive/{service}); unreadable entries are skipped.
+
+    Args:
+        data: The answer: {"list": [{date, type, meterId, measurements: [...]}, ...]}.
+
+    Returns:
+        The readings.
+    """
+    readings = []
+    for e in data.get("list") or [] if isinstance(data, dict) else []:
+        if not isinstance(e, dict) or not (day := portal_date(e.get("date"))):
+            continue
+        register = _register(e.get("measurements"))
+        if register is None:
+            continue
+        meter = _text(e.get("meterId")) or ""
+        readings.append(MeterReading(meter, day, reading_kind(e.get("type")), register[0], register[1], "archive"))
+    return readings
+
+
+def turbobilling_readings(data: object, utility: str) -> list[MeterReading]:
+    """Read the "turbobilling" readings' answer, as the portal's own pages read it.
+
+    Electricity entries have measurementDate, dataType and bands of activeEnergy; gas ones
+    measurementDate, readType, meterRead and installedMeterSerialNumber. Unreadable
+    entries are skipped.
+
+    Args:
+        data: The answer: {"list": [...]}.
+        utility: "electricity" or "gas".
+
+    Returns:
+        The readings.
+    """
+    readings = []
+    for e in data.get("list") or [] if isinstance(data, dict) else []:
+        if not isinstance(e, dict) or not (day := portal_date(e.get("measurementDate"))):
+            continue
+        if utility == Utility.ELECTRICITY:
+            bands = tuple(
+                (str(b.get("type") or ""), v)
+                for b in e.get("bands") or []
+                if isinstance(b, dict) and (v := _number(b.get("activeEnergy"))) is not None
+            )
+            if bands:
+                meter = _text(e.get("pod")) or ""
+                kind = reading_kind(e.get("dataType"))
+                readings.append(MeterReading(meter, day, kind, sum(v for _, v in bands), bands, "turbobilling"))
+        elif (value := _number(e.get("meterRead"))) is not None:
+            meter = _text(e.get("installedMeterSerialNumber")) or ""
+            readings.append(MeterReading(meter, day, reading_kind(e.get("readType")), value, (), "turbobilling"))
+    return readings
+
+
+def usage_entries(data: object) -> list[UsageEntry]:
+    """Read the usage history's answer (contract/{id}/usage); unreadable entries are skipped.
+
+    Args:
+        data: The answer: {"list": [{documentId, usageFromDate, usageToDate, readType, totalUsage}, ...]}.
+
+    Returns:
+        The entries.
+    """
+    entries = []
+    for e in data.get("list") or [] if isinstance(data, dict) else []:
+        if not isinstance(e, dict):
+            continue
+        start, end = portal_date(e.get("usageFromDate")), portal_date(e.get("usageToDate"))
+        quantity = _number(e.get("totalUsage"))
+        if start and end and end >= start and quantity is not None:
+            ref = _text(e.get("documentId")) or ""
+            entries.append(UsageEntry(ref, start, end, quantity, reading_kind(e.get("readType"))))
+    return entries
+
+
+@dataclass(frozen=True, slots=True)
+class ContractReadings:
+    """A supply contract's meter readings and usage history.
+
+    Attributes:
+        readings: The meter readings, from every source that has some.
+        usage: The usage history.
+    """
+
+    readings: list[MeterReading]
+    usage: list[UsageEntry]
+
+
 def _text(value: object) -> str | None:
     """Return a portal value as text; None when it is missing or empty."""
     return str(value) if value not in (None, "") else None
@@ -737,6 +910,45 @@ class PortalClient:
             pages += 1
             more = bool(page.get("hasNext"))
         return Probe(200, {**answer, "list": records}, content_type, size, pages, more)
+
+    def readings(self, profile_id: str, contract: dict[str, Any]) -> ContractReadings:
+        """Return a supply contract's meter readings and usage history.
+
+        The sources are those of reading_requests: the usage history (every page), the
+        "turbobilling" readings and the reading archive. A source the portal does not have
+        for this contract (HTTP 404) gives nothing; any other failure is raised.
+
+        Args:
+            profile_id: The customer profile's id.
+            contract: One record of PortalClient.contracts.
+
+        Returns:
+            The readings and the usage history.
+
+        Raises:
+            PortalError: If a source fails, or the portal cannot be reached.
+        """
+        utility = SERVICE_UTILITY.get(str(contract.get("serviceType") or "").upper(), "")
+        readings: list[MeterReading] = []
+        usage: list[UsageEntry] = []
+        for request in reading_requests(profile_id, contract):
+            if request.step not in ("usage", "turbobilling readings", "archive readings"):
+                continue
+            probe = self.probe(request)
+            if probe.status == 404:
+                continue
+            if probe.status != 200 or not isinstance(probe.answer, dict):
+                detail = f"HTTP {probe.status}" if probe.status != 200 else "the answer is not a JSON object"
+                raise PortalError(request.step, detail, probe.status)
+            if probe.more:
+                raise PortalError(request.step, f"more than {MAX_PROBE_PAGES} pages")
+            if request.step == "usage":
+                usage.extend(usage_entries(probe.answer))
+            elif request.step == "archive readings":
+                readings.extend(archive_readings(probe.answer))
+            else:
+                readings.extend(turbobilling_readings(probe.answer, utility))
+        return ContractReadings(readings, usage)
 
     def bills(self, profile_id: str, since: date | None = None) -> tuple[list[Bill], dict[str, Any]]:
         """Return the bills of one customer profile, as the portal's bill page asks for them.

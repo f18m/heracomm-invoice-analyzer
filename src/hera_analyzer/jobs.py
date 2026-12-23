@@ -27,7 +27,7 @@ from hera_analyzer.importer import Importer, inserted_id, utc_now
 from hera_analyzer.models import DocumentSource
 from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, RunNotices
 from hera_analyzer.report import ReportWriter
-from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size
+from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size, readings_summary
 
 log = logging.getLogger(__name__)
 
@@ -469,5 +469,7 @@ class SyncJob:
                 + (f", {refused} PDF(s) refused by the portal" if refused else "")
                 + (f", {failed} download(s) failed" if failed else "")
             )
+            result.lines.append(f"portal account {account.name} readings: {readings_summary(report)}")
+            result.lines.extend(f"portal account {account.name}: could not read the {e}" for e in report.reading_errors)
             if failed:
                 result.state = RunState.FAILED

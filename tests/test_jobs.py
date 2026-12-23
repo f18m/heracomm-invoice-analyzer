@@ -9,7 +9,7 @@ from conftest import legacy_bill, make_pdf
 from hera_analyzer.jobs import RunState, SyncBusyError, SyncJob, SyncProgress, SyncRunStore, Trigger
 from hera_analyzer.server.scheduler import DailyScheduler, next_run
 from hera_analyzer.sync import Download, human_size
-from test_sync import EMAIL, hera_portal, import_by_hand, standard_portal  # noqa: F401 (hera_portal is a fixture)
+from test_sync import EMAIL, hera_portal, import_by_hand, readings_portal, standard_portal  # noqa: F401 (hera_portal is a fixture)
 
 
 @pytest.fixture
@@ -60,6 +60,16 @@ def test_portal_accounts_are_synced(hera_portal, conn, data, tmp_path):  # noqa:
     assert (result.state, result.downloaded) == (RunState.OK, 1)
     assert "portal account default: 4 bill(s) listed, 1 downloaded" in result.lines
     assert hera_portal.downloads() == ["200"]
+
+
+def test_server_sync_stores_readings_without_failing(hera_portal, conn, data, tmp_path):  # noqa: F811 (the fixture)
+    """The daily sync also stores readings; a source that fails is logged, and the run stays OK."""
+    import_by_hand(conn, data, tmp_path)
+    readings_portal(hera_portal)
+    result = SyncJob(data).run(Trigger.SCHEDULE)
+    assert result.state == RunState.OK
+    assert any(line.startswith("portal account default readings: 3 meter reading(s) (3 new)") for line in result.lines)
+    assert "portal account default: could not read the gas readings: archive readings: HTTP 500" in result.lines
 
 
 def test_a_refused_pdf_does_not_fail_the_run(hera_portal, conn, data, tmp_path, caplog):  # noqa: F811

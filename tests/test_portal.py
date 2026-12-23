@@ -8,6 +8,7 @@ import pytest
 
 from hera_analyzer import portal
 from hera_analyzer.cli import main
+from hera_analyzer.models import ReadingKind
 
 EMAIL = "someone@example.com"
 PASSWORD = "not-a-real-password"
@@ -346,7 +347,13 @@ XLS = b"\xd0\xcf\x11\xe0 made-up spreadsheet"
 def usage_pages(url):
     """Answer the usage of C-100 in two pages of one entry each."""
     page = int(url.split("pageNumber=")[1].split("&")[0])
-    entry = {"documentId": f"D-9999{page}", "usageFromDate": 1735689600000 + page, "readType": "REAL"}
+    entry = {
+        "documentId": f"D-9999{page}",
+        "usageFromDate": 1735689600000 + page,
+        "usageToDate": 1738281600000,
+        "readType": "REAL",
+        "totalUsage": 31,
+    }
     return reply(200, {"list": [entry], "hasNext": page == 0, "total": 2})
 
 
@@ -497,3 +504,96 @@ def test_readings_check_exit_codes(readings_portal, capsys):
     readings_portal.overrides["mw/v1/profile/P-1/contract/list"] = reply(500, {"message": "boom"})
     assert main(["portal", "readings-check"]) == 4
     assert "FAILED  contracts: HTTP 500 (boom)" in capsys.readouterr().err
+
+
+# --- meter readings and usage history -------------------------------------------------
+
+
+def test_archive_readings_take_the_consumption_register():
+    """Read the archive: the first measurement that is not reactive energy, its value or its bands' sum."""
+    data = {
+        "list": [
+            {
+                "date": 1735689600000,
+                "type": "REAL",
+                "meterId": "M-1",
+                "measurements": [
+                    {"type": "ELE_MULTI_REATTIVA", "value": 5, "bands": []},
+                    {
+                        "type": "ELE_MULTI_ATTIVA",
+                        "value": None,
+                        "bands": [{"type": "F1", "value": 6}, {"type": "F2", "value": 4.5}],
+                    },
+                ],
+            },
+            {
+                "date": "2025-02-01T00:00:00",
+                "type": "ESTIMATED",
+                "meterId": 77,
+                "measurements": [{"type": "GAS", "value": 12}],
+            },
+            {"date": None, "type": "REAL", "measurements": [{"value": 1}]},  # no date
+            {"date": 1735689600000, "type": "REAL", "measurements": [{"type": "X", "bands": []}]},  # no value
+            "not a record",
+        ]
+    }
+    readings = portal.archive_readings(data)
+    assert readings == [
+        portal.MeterReading("M-1", date(2025, 1, 1), ReadingKind.ACTUAL, 10.5, (("F1", 6), ("F2", 4.5)), "archive"),
+        portal.MeterReading("77", date(2025, 2, 1), ReadingKind.ESTIMATED, 12, (), "archive"),
+    ]
+    assert portal.archive_readings({"list": None}) == portal.archive_readings([]) == []
+
+
+def test_turbobilling_readings_as_the_portal_pages_read_them():
+    """Read electricity bands of activeEnergy and gas meterRead; an unknown kind stays unknown."""
+    electric = portal.turbobilling_readings(ELECTRIC_READINGS, "electricity")
+    assert [(r.read_on, r.kind, r.value, r.bands) for r in electric] == [
+        (date(2025, 3, 31), ReadingKind.ACTUAL, 5556.0, (("F1", 4321.5), ("F2", 1234.5))),
+        (date(2026, 1, 31), ReadingKind.ESTIMATED, 4400.0, (("F1", 4400.0),)),
+    ]
+    gas = portal.turbobilling_readings(GAS_READINGS, "gas")
+    assert gas == [portal.MeterReading("SN55555", date(2025, 1, 1), ReadingKind.ACTUAL, 9876, (), "turbobilling")]
+    assert portal.reading_kind("boh") == ReadingKind.UNKNOWN
+
+
+def test_usage_entries_are_read_with_their_bill():
+    """Read the usage history; entries without dates or quantity are skipped."""
+    data = {
+        "list": [
+            {
+                "documentId": 123,
+                "usageFromDate": 1735689600000,
+                "usageToDate": 1738281600000,
+                "readType": "REAL",
+                "totalUsage": 80.5,
+            },
+            {"usageFromDate": 1735689600000, "usageToDate": 1738281600000, "readType": "ESTIMATED", "totalUsage": 3},
+            {"usageFromDate": 1738281600000, "usageToDate": 1735689600000, "totalUsage": 3},  # ends before it starts
+            {"usageFromDate": 1735689600000, "usageToDate": 1738281600000, "totalUsage": None},
+        ]
+    }
+    assert portal.usage_entries(data) == [
+        portal.UsageEntry("123", date(2025, 1, 1), date(2025, 1, 31), 80.5, ReadingKind.ACTUAL),
+        portal.UsageEntry("", date(2025, 1, 1), date(2025, 1, 31), 3, ReadingKind.ESTIMATED),
+    ]
+
+
+def test_client_reads_every_source_and_skips_missing_ones(readings_portal):
+    """Read usage (every page), turbobilling and the archive; a source answering 404 gives nothing."""
+    client = logged_in(readings_portal)
+    contracts = {c["id"]: c for c in READING_CONTRACTS["list"]}
+    electric = client.readings("P-1", contracts["C-100"])  # its archive answers 404
+    assert [r.source for r in electric.readings] == ["turbobilling", "turbobilling"]
+    assert len(electric.usage) == 2  # two pages
+    gas = client.readings("P-1", contracts["C-500"])  # usage 404; archive and turbobilling have one each
+    assert sorted(r.source for r in gas.readings) == ["archive", "turbobilling"] and gas.usage == []
+    assert not [u for _, u, *_ in readings_portal.calls if "/export/" in u or "/read/last" in u]
+
+
+def test_client_readings_fail_on_any_other_answer(readings_portal):
+    """Raise on a source that fails with anything but 404."""
+    readings_portal.overrides["mw/v1/profile/P-1/read/archive/WATER"] = reply(503, {"message": "busy"})
+    contract = READING_CONTRACTS["list"][2]
+    with pytest.raises(portal.PortalError, match="archive readings: HTTP 503"):
+        logged_in(readings_portal).readings("P-1", contract)
