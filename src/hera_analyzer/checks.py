@@ -191,7 +191,8 @@ class UnitPriceCheck(Check):
 class CoverageCheck(Check):
     """Gaps and overlaps between consecutive periods of a supply.
 
-    Adjustments, duplicates and cancelled bills are left aside.
+    Adjustments, duplicates and cancelled bills are left aside. A gap says how many of its
+    days the portal's usage history or meter readings filled (daily_usage must be up to date).
     """
 
     def run(self, conn: sqlite3.Connection) -> list[Finding]:
@@ -211,12 +212,19 @@ class CoverageCheck(Check):
                 previous, covered_until = p, end
                 continue
             if start > covered_until + timedelta(days=1):
+                first, last = covered_until + timedelta(days=1), start - timedelta(days=1)
+                filled = conn.execute(
+                    "SELECT COUNT(DISTINCT day) FROM daily_usage WHERE supply_id = ? AND source <> 'bill'"
+                    " AND day BETWEEN ? AND ?",
+                    (p["supply_id"], first.isoformat(), last.isoformat()),
+                ).fetchone()[0]
+                days = (last - first).days + 1
+                note = f" ({filled} of its {days} days filled from the portal)" if filled else ""
                 findings.append(
                     Finding(
                         "period_gap",
                         Severity.WARNING,
-                        f"{p['utility']} {p['supply_name']}: no bill covers "
-                        f"{covered_until + timedelta(days=1)}..{start - timedelta(days=1)}",
+                        f"{p['utility']} {p['supply_name']}: no bill covers {first}..{last}{note}",
                         p["document_id"],
                         p["period_id"],
                     )

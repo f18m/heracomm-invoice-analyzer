@@ -107,7 +107,7 @@ hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_el
 hera portal login-check        # sign in and read the bill list; changes nothing
 hera portal readings-check     # what usage and meter readings the portal holds; changes nothing
 hera portal sync --dry-run     # what would be downloaded; changes nothing
-hera portal sync               # download the missing bills and import them
+hera portal sync               # download the missing bills and import them, then the readings
 ```
 
 - **Accounts.** One login: set `HERA_EMAIL` and `HERA_PASSWORD` (or `HERA_PASSWORD_FILE`, a
@@ -147,13 +147,23 @@ hera portal sync               # download the missing bills and import them
   codes or tokens, and nothing about the login is stored. The password is sent only to Hera.
   `login-check --fields` prints the structure of the portal's records (names and types, no
   values); `login-check --pdf DIR` downloads the newest bill.
-- **Meter readings (preview).** `readings-check [--fields]` reads, for every supply contract,
-  its usage history and its meter readings, which a later version may import to fill the gaps
-  between bills. Which sources hold data depends on the supply (distributor, meter, offer), so
-  it asks every one that may apply: the "turbobilling" readings (electricity, gas), the reading
-  archive and its Excel export (every service), and each meter's last reading. It prints counts,
-  the years covered and the kinds of reading (actual or estimated) only, and it never sends a
-  self-reading. If you run it, sharing its output in an issue helps tell which sources to import.
+- **Meter readings fill the gaps.** After the bills, each sync reads every supply's usage history
+  (one entry per billed period) and meter readings (the reading archive, and the "turbobilling"
+  readings for electricity and gas), and stores them. They fill the days no bill covers, e.g. a
+  bill whose PDF the portal no longer gives, or the weeks since the last bill: first from the
+  usage history, else from the difference between two actual meter readings (at most 100 days
+  apart, same meter) spread over the days between them. Billed days never change; estimated
+  readings are stored but not used; gas meters count m³, taken as Smc. Filled days count as
+  covered, have no cost, and show as dotted bars in the report (`days_filled` and
+  `quantity_filled` in the views). A contract is read once one of its bills is imported (that
+  is how its supply is known). Which sources hold data depends on the supply (distributor,
+  meter, offer); `--no-readings` skips them, and a failure there is reported without failing
+  the sync.
+- **What the portal holds.** `readings-check [--fields]` asks, for every supply contract, every
+  source of readings the portal may have (also each meter's last reading and the archive's
+  Excel export) and prints counts, the years covered and the kinds of reading (actual or
+  estimated) only; it never sends a self-reading. Sharing its output in an issue helps support
+  more supplies.
 - **Exit codes.** 3: a login was refused (the message says why); 4: the portal or a download
   failed. Other accounts are still synced.
 
@@ -301,9 +311,9 @@ read-only and use these views; they are the stable interface:
 | `v_periods` | billed period (all utilities) | `utility`, `supply_id`, `supply_code`, `supply_name`, `kind` (`usage`/`adjustment`), `period_start`, `period_end`, `days`, `issue_date`, `quantity`, `unit`, `total_eur`, `original_name` |
 | `v_electricity_periods` | electricity period | as above, plus `f1_kwh`, `f23_kwh`, `materia_energia_eur`, `trasporto_e_contatore_eur`, `oneri_di_sistema_eur`, `trasporto_e_oneri_eur`, `imposte_e_iva_eur` |
 | `v_gas_periods` | gas period | as `v_periods`, plus `materia_gas_eur`, `trasporto_e_contatore_eur`, `oneri_di_sistema_eur`, `trasporto_e_oneri_eur`, `imposte_e_iva_eur` |
-| `v_daily_usage` | supply × day | `supply_name`, `utility`, `day`, `quantity`, `unit`, `cost_eur`, `materia_eur`, `periods` |
-| `v_weekly_usage` | supply × year × week | `supply_name`, `week_start`, `week_end`, `quantity`, `quantity_per_day`, `cost_eur`, `days_covered` |
-| `v_yearly_usage` | supply × year | `supply_name`, `quantity`, `cost_eur`, `adjustments_eur`, `total_cost_eur`, `days_covered`, `coverage_pct` |
+| `v_daily_usage` | supply × day | `supply_name`, `utility`, `day`, `quantity`, `unit`, `cost_eur`, `materia_eur`, `periods`, `filled_from` |
+| `v_weekly_usage` | supply × year × week | `supply_name`, `week_start`, `week_end`, `quantity`, `quantity_per_day`, `cost_eur`, `days_covered`, `days_filled`, `quantity_filled` |
+| `v_yearly_usage` | supply × year | `supply_name`, `quantity`, `cost_eur`, `adjustments_eur`, `total_cost_eur`, `days_covered`, `coverage_pct`, `days_filled`, `quantity_filled` |
 | `v_portal_bills` | bill bundle listed by the portal | `account`, `issue_date`, `due_date`, `amount_eur`, `supply_codes`, `services`, `reversion_state`, `status` (`matched`/`downloaded`/`out_of_scope`/`unavailable`/`failed`), `original_name` |
 | `v_cancelled_periods` | period of a bill Hera cancelled (not counted anywhere) | `period_id`, `reversion_state` |
 | `check_results` (table) | finding of `hera check` | `check_name`, `severity`, `message` |

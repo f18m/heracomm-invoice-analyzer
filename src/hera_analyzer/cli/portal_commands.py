@@ -18,7 +18,7 @@ from hera_analyzer import portal
 from hera_analyzer.cli.base import Command, Console, Subparsers, add_verbose, iso_date, open_db, refresh
 from hera_analyzer.config import DataDir
 from hera_analyzer.importer import Importer, RunOutcome
-from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size
+from hera_analyzer.sync import Download, PortalSync, SyncAction, human_size, readings_summary
 
 # the order and wording of the sync summary lines
 SYNC_ACTIONS = [
@@ -427,8 +427,10 @@ class SyncCommand(PortalCommand):
         "Sign in to every account, list its bills, download those not in the archive yet "
         "(electricity, gas and water; waste/TARI and other services are skipped) and import "
         "them. Bills already imported from files are recognised by POD/PDR and issue date and "
-        "not downloaded again. Bills Hera cancelled are kept but not counted. Exit code 3 if "
-        "a login is refused, 4 if the portal or a download fails."
+        "not downloaded again. Bills Hera cancelled are kept but not counted. Then read each "
+        "supply's meter readings and usage history, which fill the days no bill covers "
+        "(--no-readings skips them; a failure there is reported but does not change the exit "
+        "code). Exit code 3 if a login is refused, 4 if the portal or a download fails."
     )
 
     def __init__(self, console: Console) -> None:
@@ -439,6 +441,11 @@ class SyncCommand(PortalCommand):
         """Add --account, --dry-run and -v; see Command.add_arguments."""
         super().add_arguments(parser)
         parser.add_argument("--dry-run", action="store_true", help="say what would be downloaded; change nothing")
+        parser.add_argument(
+            "--no-readings",
+            action="store_true",
+            help="do not read the meter readings and usage history (they fill the days no bill covers)",
+        )
         add_verbose(parser)
 
     def run(self, args: argparse.Namespace, data: DataDir) -> int:
@@ -455,7 +462,7 @@ class SyncCommand(PortalCommand):
             print(f"Account {account.name} ({mask_email(account.credentials.email)})")
             syncer = PortalSync(importer, portal.PortalClient(), on_download=self.downloaded)
             try:
-                report = syncer.sync(account, dry_run=args.dry_run)
+                report = syncer.sync(account, dry_run=args.dry_run, readings=not args.no_readings)
             except portal.PortalError as exc:
                 worst = max(worst, self.failure(exc))
                 continue
@@ -481,6 +488,10 @@ class SyncCommand(PortalCommand):
             if report.cancelled:
                 states = ", ".join(f"{n} {state}" for state, n in sorted(report.cancelled.items()))
                 print(f"  cancelled by Hera: {states} (not counted)")
+            if not args.no_readings:
+                print(f"  readings: {readings_summary(report, args.dry_run)}")
+                for error in report.reading_errors:
+                    print(f"    not read  {error}")
             if report.actions[SyncAction.FAILED]:
                 worst = max(worst, 4)
             runs.extend(report.runs)

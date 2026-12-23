@@ -92,7 +92,10 @@
         <section class="notes">
             <p><strong>Weeks</strong> are the 52 slices of the calendar year: week 1 is 1–7 January, and week 52 runs
             to 31 December (8 or 9 days). A bill's usage is spread evenly over the days it covers. Lighter bars are
-            weeks only partly covered by a bill.</p>
+            weeks only partly covered.</p>
+            <p><strong>From the portal</strong> (dotted bars): days no bill covers, filled by <code>hera portal sync</code>
+            from the portal's usage history, else from the difference between two actual meter readings spread over the
+            days between them. They count as covered days, with no cost; billed days never change.</p>
             <p><strong>Baseline</strong>: for each week, the usage per day of the chosen complete earlier years
             (at least 90% of their days billed), averaged and scaled to the week's days; the shaded band runs from the
             lowest to the highest of those years. The comparison counts only the days billed in the selected year:
@@ -207,7 +210,7 @@
             const headline = document.getElementById('headline');
             const cmp = b && b.comparison;
             const whole = w.days_billed === w.days_in_year;
-            const span = whole ? `${state.year} (whole year billed)` : `${state.year}, up to ${day(w.last_day)} (last billed day)`;
+            const span = whole ? `${state.year} (whole year billed)` : `${state.year}, up to ${day(w.last_day)} (last ${w.days_filled ? 'day with usage' : 'billed day'})`;
             const parts = [el('span', {}, `${span}: ${num(w.quantity_total)} ${s.unit}`)];
             if (cmp && cmp.change_pct !== null) {
                 const better = cmp.change_pct <= 0;
@@ -244,7 +247,8 @@
                 card('Usage', `${num(w.quantity_total)} ${s.unit}`, `over ${w.days_billed} days billed`),
                 card('Cost', eur(w.cost_total, 0), 'billed usage, without adjustments'),
                 card('Average price', price === null ? '–' : `€${num(price, 3)}/${s.unit}`, 'cost ÷ usage of the weeks with a cost'),
-                card('Days billed', `${w.days_billed} / ${w.days_in_year}`, `until ${day(w.last_day)}`, coverage < 0.9 ? 'warn' : ''),
+                card('Days billed', `${w.days_billed} / ${w.days_in_year}`,
+                    `until ${day(w.last_day)}` + (w.days_filled ? ` · ${w.days_filled} filled from the portal` : ''), coverage < 0.9 ? 'warn' : ''),
             ];
             if (cmp && cmp.change_pct !== null) {
                 const sign = cmp.change_pct > 0 ? '+' : (cmp.change_pct < 0 ? '−' : '');
@@ -273,12 +277,22 @@
                 if (i + 1 < WEEKS) end.setDate(end.getDate() - 1);
                 return `${shortDay(st)} – ${end.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`;
             });
+            // a week's usage from its bills, and from the portal for its days no bill covers
+            const filled = w.quantity.map((q, i) => (w.filled || [])[i] || null);
+            const billed = w.quantity.map((q, i) => q === null ? null : (filled[i] ? Math.max(q - filled[i], 0) || null : q));
             const traces = [{
-                type: 'bar', x, y: w.quantity, name: `${state.year}`,
+                type: 'bar', x, y: billed, name: `${state.year}`,
                 marker: { color, opacity: w.days.map((d, i) => d && d < w.length[i] ? 0.4 : 0.95) },
-                customdata: w.quantity.map((q, i) => [dates[i], w.days[i], w.length[i], eur(w.cost[i])]),
-                hovertemplate: `%{customdata[0]}: <b>%{y:.1f} ${s.unit}</b>, %{customdata[1]} of %{customdata[2]} days billed, cost %{customdata[3]}<extra>${state.year}</extra>`,
+                customdata: w.quantity.map((q, i) => [dates[i], w.days[i], w.length[i], eur(w.cost[i]), q]),
+                hovertemplate: `%{customdata[0]}: <b>%{customdata[4]:.1f} ${s.unit}</b>, %{customdata[1]} of %{customdata[2]} days with usage, cost %{customdata[3]}<extra>${state.year}</extra>`,
             }];
+            if (filled.some(f => f)) {
+                traces.push({
+                    type: 'bar', x, y: filled, name: 'From the portal (no bill)',
+                    marker: { color, opacity: 0.45, pattern: { shape: '.', fgcolor: color, size: 5 } },
+                    hovertemplate: `from the portal's readings, no bill: %{y:.1f} ${s.unit}<extra></extra>`,
+                });
+            }
             if (b && b.projection) {
                 const ex = b.projection.expected;
                 traces.push({

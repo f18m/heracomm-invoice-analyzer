@@ -98,6 +98,8 @@ class FakePortal:
         self.page_size = None
         self.calls = []
         self.contracts_fail = False
+        self.services = {}  # supply code -> the contract's serviceType (default "X": no readings)
+        self.answers = {}  # path (without the profile) and contractId -> a reading or usage answer
 
     def pdf(self, ids, pages):
         """Offer a made-up PDF with these pages for this bill."""
@@ -131,7 +133,12 @@ class FakePortal:
                     200,
                     {
                         "list": [
-                            {"id": i, "pod": CONTRACTS[i], "serviceType": "X", "status": "ACTIVE"}
+                            {
+                                "id": i,
+                                "pod": CONTRACTS[i],
+                                "serviceType": self.services.get(CONTRACTS[i], "X"),
+                                "status": "ACTIVE",
+                            }
                             for i in sorted(named)
                             if i in CONTRACTS
                         ]
@@ -143,6 +150,11 @@ class FakePortal:
                 page = int(query.get("pageNumber", 0))
                 chunk = items[page * self.page_size : (page + 1) * self.page_size]
                 return reply(200, {"list": chunk, "hasNext": (page + 1) * self.page_size < len(items)})
+            rest = path.removeprefix(f"mw/v1/profile/{profile_id}/")
+            if (rest, query.get("contractId")) in self.answers:
+                return self.answers[(rest, query.get("contractId"))]
+            if rest.endswith("/usage") and (rest, None) in self.answers:
+                return self.answers[(rest, None)]
             prefix = f"mw/v1/profile/{profile_id}/bill/export/pdf/"
             if path.startswith(prefix):
                 ids = urllib.parse.unquote(path.removeprefix(prefix))
@@ -575,3 +587,89 @@ def test_water_bills_match_on_the_contract_code(hera_portal, conn, data, tmp_pat
         portal.Account("default", portal.Credentials(EMAIL, PASSWORD)), dry_run=True
     )
     assert report.actions == {"matched": 1}
+
+
+# --- readings ---------------------------------------------------------------------
+
+
+def readings_portal(fake):
+    """List the standard bundles; give the electricity contract readings and usage, the gas one a failing archive."""
+    standard_portal(fake)
+    fake.services = {POD: "ELECTRIC", PDR.lstrip("0"): "GAS", "W-1": "WATER"}
+    fake.answers[("read/archive/ELECTRIC", f"C-{POD}")] = reply(
+        200,
+        {
+            "list": [
+                {"date": millis(date(2025, 5, 1)), "type": "REAL", "meterId": "M-1", "measurements": [{"value": 1000}]},
+                {
+                    "date": millis(date(2025, 5, 31)),
+                    "type": "REAL",
+                    "meterId": "M-1",
+                    "measurements": [{"value": 1300}],
+                },
+                {
+                    "date": millis(date(2025, 6, 15)),
+                    "type": "ESTIMATED",
+                    "meterId": "M-1",
+                    "measurements": [{"value": 1450}],
+                },
+            ],
+            "hasNext": False,
+        },
+    )
+    fake.answers[(f"contract/C-{POD}/usage", None)] = reply(
+        200,
+        {
+            "list": [
+                {
+                    "documentId": "D-1",
+                    "usageFromDate": millis(date(2025, 3, 1)),
+                    "usageToDate": millis(date(2025, 4, 30)),
+                    "readType": "REAL",
+                    "totalUsage": 610,
+                }
+            ],
+            "hasNext": False,
+        },
+    )
+    fake.answers[("read/archive/GAS", f"C-{PDR.lstrip('0')}")] = reply(500, {"message": "errore temporaneo"})
+
+
+def test_sync_stores_readings_and_fills_the_days_no_bill_covers(hera_portal, conn, data, tmp_path, capsys):
+    """Store each matched contract's readings and usage, fill the gap after the bills, and go on past a failure."""
+    import_by_hand(conn, data, tmp_path)
+    readings_portal(hera_portal)
+
+    assert hera(data, "portal", "sync") == 0  # the failing gas archive does not fail the sync
+    out = capsys.readouterr().out
+    assert (
+        "  readings: 3 meter reading(s) (3 new), 1 usage entry (1 new); 1 contract(s) match no supply yet" in out
+    )  # the water contract: no water bill imported
+    assert "    not read  gas readings: archive readings: HTTP 500\n" in out
+    sources = dict(conn.execute("SELECT source, COUNT(*) FROM daily_usage WHERE utility = 'electricity' GROUP BY 1"))
+    # the bills cover January to April (the usage entry's days are billed); the readings fill 2-31 May
+    assert sources == {"bill": 120, "meter_readings": 30}
+    assert conn.execute("SELECT SUM(quantity) FROM daily_usage WHERE source = 'meter_readings'").fetchone()[0] == 300
+    for private in ("M-1", "D-1", PASSWORD):
+        assert private not in out
+
+    assert hera(data, "portal", "sync") == 0
+    assert "  readings: 3 meter reading(s) (0 new), 1 usage entry (0 new)" in capsys.readouterr().out
+
+
+def test_dry_run_reads_readings_but_stores_nothing(hera_portal, conn, data, tmp_path, capsys):
+    """A dry run counts the readings and stores none."""
+    import_by_hand(conn, data, tmp_path)
+    readings_portal(hera_portal)
+    assert hera(data, "portal", "sync", "--dry-run") == 0
+    assert "readings: 3 meter reading(s), 1 usage entry listed (not stored in a dry run)" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM meter_readings").fetchone()[0] == 0
+
+
+def test_no_readings_reads_none(hera_portal, conn, data, tmp_path, capsys):
+    """--no-readings asks the portal for no reading and says nothing about them."""
+    import_by_hand(conn, data, tmp_path)
+    readings_portal(hera_portal)
+    assert hera(data, "portal", "sync", "--no-readings") == 0
+    assert "readings" not in capsys.readouterr().out
+    assert not [p for _, p, _ in hera_portal.calls if "/read/" in p or p.endswith("/usage")]

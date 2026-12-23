@@ -16,7 +16,12 @@ the portal lists:
 
 Every bundle is recorded in portal_bills with its services and cancellation state, which
 the portal can change after the fact; a cancelled bill's periods are then not counted
-(view v_cancelled_periods). Nothing is ever sent to the portal but reads.
+(view v_cancelled_periods).
+
+Then, unless turned off, each supply contract's meter readings and usage history are read
+and stored under the supply its POD/PDR (or water contract) matches (readings.py): they fill
+the days no bill covers. A failure there is reported but does not fail the sync, since the
+bills are what matters. Nothing is ever sent to the portal but reads.
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from hera_analyzer.importer import Importer, RunOutcome, utc_now
 from hera_analyzer.models import DocumentSource
@@ -44,6 +49,7 @@ from hera_analyzer.portal import (
     PortalError,
     contract_codes,
 )
+from hera_analyzer.readings import ReadingStore
 
 # A portal bill and an imported document are the same bill if they share a supply code and
 # their issue dates are this close. The PDF's "Data emissione" and the portal's emission
@@ -138,6 +144,13 @@ class SyncReport:
         imported_documents: Imported documents with at least one period.
         matchable_documents: Those of them with a supply code and an issue date.
         runs: The parser runs on the downloaded bills.
+        readings: Meter readings listed by the portal for the matched contracts.
+        new_readings: Those not stored before (0 in a dry run).
+        usage_entries: Usage history entries listed for the matched contracts.
+        new_usage: Those not stored before (0 in a dry run).
+        unmatched_contracts: Contracts (electricity, gas, water) whose codes match no supply,
+            so their readings were not read: import one of their bills first.
+        reading_errors: Why reading the readings of some contracts failed, for people.
     """
 
     account: str
@@ -152,6 +165,12 @@ class SyncReport:
     imported_documents: int = 0
     matchable_documents: int = 0
     runs: list[RunOutcome] = field(default_factory=list)
+    readings: int = 0
+    new_readings: int = 0
+    usage_entries: int = 0
+    new_usage: int = 0
+    unmatched_contracts: int = 0
+    reading_errors: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +203,29 @@ class Outcome:
     status: str | None
     message: str | None = None
     document_id: int | None = None
+
+
+def readings_summary(report: SyncReport, dry_run: bool = False) -> str:
+    """Describe the readings part of a sync for people.
+
+    Args:
+        report: The sync's report.
+        dry_run: Whether it was a dry run (nothing stored).
+
+    Returns:
+        E.g. "96 meter reading(s) (3 new), 77 usage entries (1 new)".
+    """
+    entries = f"{report.usage_entries} usage entr{'y' if report.usage_entries == 1 else 'ies'}"
+    if dry_run:
+        text = f"{report.readings} meter reading(s), {entries} listed (not stored in a dry run)"
+    else:
+        text = f"{report.readings} meter reading(s) ({report.new_readings} new), {entries} ({report.new_usage} new)"
+    if report.unmatched_contracts:
+        text += (
+            f"; {report.unmatched_contracts} contract(s) match no supply yet (their readings are read"
+            " once one of their bills is imported)"
+        )
+    return text
 
 
 def normalize_code(code: str) -> str:
@@ -399,6 +441,7 @@ class PortalSync:
         self.importer = importer
         self.client = client
         self.store = PortalBillStore(importer.conn)
+        self.readings = ReadingStore(importer.conn)
         self.pause = PAUSE_S if pause is None else pause
         self.sleep = sleep
         self.on_download = on_download
@@ -406,16 +449,17 @@ class PortalSync:
         self.clock = clock
         self._downloaded_before = False
 
-    def sync(self, account: Account, *, dry_run: bool = False) -> SyncReport:
+    def sync(self, account: Account, *, dry_run: bool = False, readings: bool = True) -> SyncReport:
         """Sync one account.
 
         A failed download is recorded and the sync goes on. With dry_run nothing is
         downloaded or written: the report's actions say what would happen ("download" for
-        the bills to fetch).
+        the bills to fetch), and the readings are read and counted but not stored.
 
         Args:
             account: The account.
             dry_run: Only say what would be done.
+            readings: Also read the contracts' meter readings and usage history.
 
         Returns:
             What was done.
@@ -439,7 +483,8 @@ class PortalSync:
             bills, _ = client.bills(profile_id)
             if self.observer:
                 self.observer.bills_listed(len(bills))
-            codes_by_contract = contract_codes(client.contracts(profile_id))
+            contracts = client.contracts(profile_id)
+            codes_by_contract = contract_codes(contracts)
             for listed in bills:
                 bill = listed
                 if not bill.supply_codes:
@@ -461,7 +506,49 @@ class PortalSync:
                     self.store.record(account.name, profile_id, bill, outcome)
                 if self.observer:
                     self.observer.bill_checked()
+            if readings:
+                self._readings(profile_id, contracts, codes_by_contract, report, dry_run)
         return report
+
+    def _readings(
+        self,
+        profile_id: str,
+        contracts: list[dict[str, Any]],
+        codes_by_contract: dict[str, tuple[str, ...]],
+        report: SyncReport,
+        dry_run: bool,
+    ) -> None:
+        """Read and store the meter readings and usage history of a profile's contracts.
+
+        Bills are imported before, so a contract whose first bill was just downloaded
+        already has its supply.
+        """
+        supplies: dict[tuple[str, str], int] = {}
+        for known_id, known_utility, code in self.readings.supplies():
+            supplies.setdefault((known_utility, normalize_code(code)), known_id)
+        for contract in contracts:
+            utility = SERVICE_UTILITY.get(str(contract.get("serviceType") or "").upper())
+            if utility is None or contract.get("id") in (None, ""):
+                continue
+            codes = codes_by_contract.get(str(contract["id"]).strip(), ())
+            supply_id = next((supplies[k] for c in codes if (k := (utility, normalize_code(c))) in supplies), None)
+            if supply_id is None:
+                report.unmatched_contracts += 1
+                continue
+            try:
+                data = self.client.readings(profile_id, contract)
+            except PortalError as exc:
+                report.reading_errors.append(f"{utility} readings: {exc}")
+                continue
+            if dry_run:
+                report.readings += len(data.readings)
+                report.usage_entries += len(data.usage)
+                continue
+            saved = self.readings.save(supply_id, data)
+            report.readings += saved.readings
+            report.new_readings += saved.new_readings
+            report.usage_entries += saved.usage
+            report.new_usage += saved.new_usage
 
     def _handle(
         self, account: Account, profile_id: str, bill: Bill, matcher: BillMatcher, report: SyncReport, dry_run: bool
