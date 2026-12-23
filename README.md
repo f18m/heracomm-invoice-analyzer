@@ -181,7 +181,7 @@ and whenever you press **Sync now**, it
 2. downloads the new bills from the [Hera portal](#hera-portal), for every account;
 3. rebuilds the daily usage, runs the checks and rewrites the reports.
 
-**Overview.** Whether the last sync worked and what it brought in, when the next one runs,
+**Overview.** A short note on what the program does, whether the last sync worked and what it brought in, when the next one runs,
 the check counts, your supplies and their reports. Press **Sync now** to sync right away:
 while it runs, the box shows the current step, a progress bar of the bills checked, and how
 many bills were downloaded, their size and the download speed.
@@ -217,8 +217,9 @@ for the year you pick (buttons, or the ← → keys):
   yearly totals.
 
 The page's address keeps the tab, year and baseline (`index.html#gas-2/2025/3`), so a bookmark or
-a refresh comes back to them. **Write the reports again** rewrites the page, e.g. after changing
-a label.
+a refresh comes back to them. The page is written again by itself at every sync run, import,
+reparse and label change; **Write the reports again**, at the bottom, is for the rare case it is
+not, e.g. after a sync run that stopped with an error or a `hera portal sync` from the command line.
 
 ![Report](docs/screenshots/report.png)
 
@@ -227,8 +228,9 @@ archive again with the current parsers (`hera reparse`), as the Checks page asks
 
 ![Import page](docs/screenshots/import.png)
 
-**Export.** Each view of the database as CSV (`hera export csv`), and the archived bills as a
-ZIP with readable names (`hera export pdfs`).
+**Export.** Each view of the database as CSV (`hera export csv`), the archived bills as a
+ZIP with readable names (`hera export pdfs`), and how to point a Grafana at the database
+(see [Grafana](#grafana)).
 
 **Sync runs.** The history of the syncs, scheduled or manual, with what each one did and
 why it failed, if it did. The server's log has the same, step by step.

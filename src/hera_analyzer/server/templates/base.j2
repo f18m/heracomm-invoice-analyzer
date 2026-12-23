@@ -14,14 +14,11 @@
   <header>
     <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="28" height="28"> HERA Invoice Analyzer</a>
     <nav>
-      <a href="/">Overview</a>
-      <a href="/periods">Periods</a>
-      <a href="/supplies">Supplies</a>
-      <a href="/checks">Checks</a>
-      <a href="/reports">Reports</a>
-      <a href="/import">Import</a>
-      <a href="/export">Export</a>
-      <a href="/syncs">Sync runs</a>
+      {%- set here = request.url.path %}
+      {%- for path, name in [("/", "Overview"), ("/periods", "Periods"), ("/supplies", "Supplies"), ("/checks", "Checks"),
+                              ("/reports", "Reports"), ("/import", "Import"), ("/export", "Export"), ("/syncs", "Sync runs")] %}
+      <a href="{{ path }}"{% if here == path or (path != "/" and here.startswith(path ~ "/")) %} aria-current="page"{% endif %}>{{ name }}</a>
+      {%- endfor %}
     </nav>
     <a class="external" href="{{ hera_portal_url }}" target="_blank" rel="noopener noreferrer"
        title="Hera's customer portal: an external website, opens in a new tab">Hera portal<span aria-hidden="true"> ↗</span><span class="visually-hidden"> (external website)</span></a>

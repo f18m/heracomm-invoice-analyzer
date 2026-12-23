@@ -268,7 +268,8 @@ def test_header_title_icon_and_external_link(client):
     page = client.get("/", auth=AUTH).text
     assert "HERA Invoice Analyzer</a>" in page and "<title>Overview · HERA Invoice Analyzer</title>" in page
     assert 'href="/static/favicon.svg"' in page
-    assert '<a class="external" href="https://login.gruppohera.it/" target="_blank" rel="noopener noreferrer"' in page
+    link = '<a class="external" href="https://servizionline.gruppohera.it/" target="_blank" rel="noopener noreferrer"'
+    assert link in page
     assert "(external website)" in page
     icon = client.get("/favicon.ico")  # browsers ask without credentials
     assert icon.status_code == 200 and icon.headers["content-type"] == "image/png"
@@ -345,6 +346,44 @@ def test_actions_wait_for_a_running_sync(server, client):
         assert "Not now: import is running" in client.post("/checks/run", auth=AUTH, headers=HTMX).text
         assert "Wait: import is running." in client.post("/sync", auth=AUTH, headers=HTMX).text
     assert "Checks run." in client.post("/checks/run", auth=AUTH, headers=HTMX).text
+
+
+@pytest.mark.parametrize(
+    ("path", "tab"),
+    [
+        ("/", "Overview"),
+        ("/periods", "Periods"),
+        ("/reports", "Reports"),
+        ("/export", "Export"),
+        ("/syncs", "Sync runs"),
+    ],
+)
+def test_the_current_tab_is_marked(client, path, tab):
+    """Mark the tab of the page shown, and only that one."""
+    page = client.get(path, auth=AUTH).text
+    assert f'<a href="{path}" aria-current="page">{tab}</a>' in page
+    assert page.count('aria-current="page"') == 1
+
+
+def test_overview_says_what_the_program_does(client):
+    """Describe the program at the top of the overview."""
+    page = client.get("/", auth=AUTH).text
+    assert "<h2>What this does</h2>" in page
+    assert page.index("What this does") < page.index("<h2>Checks</h2>")
+
+
+def test_reports_page_puts_the_rewrite_button_last_and_says_it_is_rarely_needed(client):
+    """Show the report first; the button comes after it, with the note that the report updates by itself."""
+    page = client.get("/reports", auth=AUTH).text
+    assert page.index("<h2>Report</h2>") < page.index('hx-post="/reports/write"')
+    assert "Normally not needed" in page
+
+
+def test_export_page_explains_how_to_connect_grafana(client, data):
+    """Tell how to point a Grafana at the database, with the database's path."""
+    page = client.get("/export", auth=AUTH).text
+    assert "<h2>Grafana</h2>" in page and "frser-sqlite-datasource" in page
+    assert f"<code>{data.db_path}</code>" in page
 
 
 def test_csv_export_downloads(client, tmp_path):

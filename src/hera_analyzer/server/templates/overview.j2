@@ -1,6 +1,15 @@
 {% extends "base.j2" %}
 {% block title %}Overview{% endblock %}
 {% block content %}
+<section class="box about">
+  <h2>What this does</h2>
+  <p>HERA Invoice Analyzer keeps your Hera bills for electricity, gas and water in one archive. It can download them
+    from Hera's portal every day, or take the PDFs you import, reads the usage and the costs of each billed period
+    into a database, checks them for gaps, overlaps and odd prices, and writes a report of the weekly usage and cost
+    of each supply, year by year. Where no bill covers some days, the portal's meter readings can fill them.
+    The data stays on this machine; you can also <a href="/export">export it</a> or read it from Grafana.</p>
+</section>
+
 <div hx-get="/sync/status" hx-trigger="load" hx-swap="outerHTML"><section class="box"><h2>Sync</h2><p>…</p></section></div>
 
 <section class="box">

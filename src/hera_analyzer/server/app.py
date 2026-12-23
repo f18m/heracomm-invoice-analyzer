@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 
 UTILITIES = ("electricity", "gas", "water")
 # Hera's own site, linked from every page (marked as external)
-HERA_PORTAL_URL = "https://login.gruppohera.it/"
+HERA_PORTAL_URL = "https://servizionline.gruppohera.it/"
 # requests made every few seconds or minutes by the page and the container's health check:
 # their access-log lines would hide everything else
 QUIET_PATHS = frozenset({"/sync/status", "/healthz"})
@@ -358,7 +358,9 @@ class HeraServer:
         @app.get("/export", response_class=HTMLResponse, dependencies=auth)
         def export_page(request: Request) -> Response:
             """List the downloads: each view as CSV, the PDFs as a ZIP."""
-            return self._page(request, "export.j2", exports=sorted(EXPORTS), sources=SOURCES)
+            return self._page(
+                request, "export.j2", exports=sorted(EXPORTS), sources=SOURCES, db_path=self.config.data.db_path
+            )
 
         @app.get("/export/csv/{what}", dependencies=auth)
         def export_csv(what: str) -> Response:
