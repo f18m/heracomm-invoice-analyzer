@@ -46,6 +46,17 @@ PERIOD_RE = {
 
 TRASPORTO_E_ONERI_RE = r"Spesa per il trasporto, la gestione del contatore ed oneri di sistema\s+([-\d.,]+)\s*€"
 
+# Legacy bills that replace an estimate print the cost of the energy or gas itself before the
+# estimate is taken off, then what was already charged for it: "Acconti spesa per la materia
+# energia  -16,56 €". The billed consumption is net, so only their sum goes with it.
+ACCONTI_MATERIA_RE = r"Acconti spesa per la materia (?:energia|gas naturale)\s+([-\d.,]+)\s*€"
+# 2026 layout: the supplier's part of "Quota per consumi", with its price per unit. "Quota fissa"
+# has a sub-line of the same name, priced per month, which is not a price of the energy.
+VENDITA_RE = (
+    r"Quota per consumi\s+[-\d.,]+\s*(?:kWh|Smc)\s+[-\d.,]+\s*€\s+[-\d.,]+\s*€/(?:kWh|Smc)\s+"
+    r"di cui spesa per la vendita[^\n]*\n\s*([-\d.,]+)\s*€"
+)
+
 # "Data emissione 25.06.2018" (until 2019 and from 2026), otherwise the footer
 # "Segue fattura elettronica Hera Comm n. 4123... del 10.03.2023" (or "Segue bolletta ...").
 ISSUE_DATE_RE = [
@@ -283,7 +294,7 @@ class HeraBillParser(BillParser):
         if quantity == 0 and costs.get(self.materia_line) is None:
             # nothing consumed: the bill prints no consumption quota (seen on 2026 gas bills)
             costs[self.materia_line] = 0.0
-        costs = zero_if_left_out(costs, total_eur)
+        costs = zero_if_left_out(costs, total_eur) | self.purchase_costs(text, layout, quantity)
         values = {**extra, **{line: ParsedValue(amount, "EUR") for line, amount in costs.items()}}
         return self._period(text, layout, start, end, total_eur, supply, quantity, PeriodKind.USAGE, values), None
 
@@ -334,6 +345,31 @@ class HeraBillParser(BillParser):
         costs = {line: amount for line, amount in costs.items() if line not in separate or amount is not None}
         costs["trasporto_e_oneri_eur"] = italian_number(match.group(1))
         return costs
+
+    @staticmethod
+    def purchase_costs(text: str, layout: str, quantity: float | None) -> dict[str, float | None]:
+        """Read what the cost lines leave out of the price of the energy or gas itself.
+
+        These lines are not further costs: they correct or detail the "materia" line (see
+        v_purchase_prices, which works out the price from them).
+
+        Args:
+            text: The section's text.
+            layout: The section's layout.
+            quantity: The billed consumption.
+
+        Returns:
+            acconti_materia_eur on a legacy bill that takes off an estimate; vendita_eur on a
+            2026 bill, None if it bills consumption but the line was not found.
+        """
+        if layout == LAYOUT_2026:
+            match = re.search(VENDITA_RE, text, FLAGS)
+            if match:
+                return {"vendita_eur": italian_number(match.group(1))}
+            # nothing consumed: the bill has no consumption quota, so nothing was bought
+            return {"vendita_eur": 0.0 if quantity == 0 else None}
+        match = re.search(ACCONTI_MATERIA_RE, text, FLAGS)
+        return {"acconti_materia_eur": italian_number(match.group(1))} if match else {}
 
     def _cost(self, text: str, line: str, layouts: list[str]) -> float | None:
         """Return the amount of one cost line, trying each layout's pattern in turn."""

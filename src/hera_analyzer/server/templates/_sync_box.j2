@@ -27,3 +27,4 @@
   {% if notify_on %}<button class="secondary" hx-post="/notify/test" hx-target="#notify-result" hx-swap="innerHTML">Send a test notification</button>{% endif %}
   <div id="notify-result"></div>
 </section>
+{% if oob %}{% include "_sync_runs.j2" %}{% endif %}

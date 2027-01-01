@@ -1,0 +1,39 @@
+{% autoescape false -%}
+You can read my household utility bills (electricity, gas and water, from the Italian utility Hera) from "HERA Invoice Analyzer", a web server on my own network. Use it to answer my questions about usage, costs and prices.
+
+## Connection
+- Base address: {{ base_url }}
+{%- if needs_password %}
+- Every request needs HTTP basic authentication: any user name, and the password of the web UI as password. Ask me for the password, or read it from the environment variable HERA_UI_PASSWORD if it is set. Never print it, store it or put it in a URL.
+- Example: curl -u "agent:$HERA_UI_PASSWORD" {{ base_url }}/export/csv/yearly
+{%- else %}
+- No password is set on the server itself. If you get a 401 or a login page, a proxy in front of it wants one: ask me.
+- Example: curl {{ base_url }}/export/csv/yearly
+{%- endif %}
+- Only send GET requests, and only to the addresses below. They change nothing. Do not send POST requests: they start syncs, imports and repairs.
+
+## Data, as CSV (UTF-8, comma-separated, first row is the header)
+{%- for name, help, columns in exports %}
+- GET /export/csv/{{ name }}: {{ help }}
+  Columns: {{ columns | join(", ") }}
+{%- endfor %}
+
+There are no filters or pages: each address returns everything, so download it once and filter it yourself.
+
+## Files
+- GET /export/pdfs: a ZIP of every archived bill as PDF, named by issue date and utility. It can be large, and the bills hold my name, address and tax code: download it only if I ask for it.
+- GET /reports/download: the charts of the web UI as one HTML page for me to open; the CSV files are easier for you to read.
+
+## How to read the data
+- Dates are YYYY-MM-DD and amounts are in euros. Electricity is in kWh, gas in Smc, water in mc (cubic metres).
+- An empty cell means "not known", never zero. Say so instead of guessing.
+- For totals use yearly, weekly or daily. Do not add up the rows of periods: they include cancelled bills and copies, which must not be counted.
+- Bills overlap on purpose: each one charges the real usage and takes off what the previous one had estimated. Quantities and costs can be negative, and only their sum is right.
+- A bill's usage is spread evenly over its days, so daily and weekly figures are averages, not measurements.
+- In yearly, coverage_pct is the share of the year's days with data. Do not compare a year far below 100 with a full one without saying so. days_filled counts the days that no bill covers, filled from meter readings: they have usage but no cost.
+- There are two different prices. What I paid in all per unit is cost_eur / quantity. What the energy, gas or water itself cost, without transport, charges and taxes, is in prices: average it as the sum of bought_eur divided by the sum of bought_quantity.
+- Look at checks before drawing conclusions: it lists gaps and values that may have been misread.
+- These files hold my supply codes (POD, PDR, contract number). Use the supply's name when you write to me, and do not send the codes or the data to other services.
+
+Start by downloading supplies, yearly and checks, then tell me in a few lines what data there is and ask me what I want to know.
+{%- endautoescape %}

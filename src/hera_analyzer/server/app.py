@@ -13,17 +13,17 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from jinja2 import Environment, PackageLoader, select_autoescape
+from jinja2 import ChoiceLoader, Environment, PackageLoader, select_autoescape
 from starlette.background import BackgroundTask
 
 from hera_analyzer import PROJECT_URL, __version__
@@ -33,8 +33,9 @@ from hera_analyzer.db import Database
 from hera_analyzer.export import EXPORTS, SOURCES
 from hera_analyzer.jobs import SyncBusyError, SyncJob, SyncRunStore, Trigger
 from hera_analyzer.notify import Notification, Notifier, NotifyError, NotifyEvent, NotifyLevel
-from hera_analyzer.report import PAGE, ReportWriter
+from hera_analyzer.report import PAGE, PLOTLY, ReportWriter
 from hera_analyzer.server.actions import ActionResult, ArchiveActions, Upload
+from hera_analyzer.server.agent_prompt import AgentPrompt
 from hera_analyzer.server.dashboard import Dashboard
 from hera_analyzer.server.scheduler import DailyScheduler
 
@@ -46,6 +47,8 @@ HERA_PORTAL_URL = "https://servizionline.gruppohera.it/"
 # requests made every few seconds or minutes by the page and the container's health check:
 # their access-log lines would hide everything else
 QUIET_PATHS = frozenset({"/sync/status", "/healthz"})
+# how many sync runs the Schedule page lists
+SYNCS_SHOWN = 50
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -168,7 +171,11 @@ class HeraServer:
         self.scheduler = scheduler
         self.actions = ArchiveActions(config.data, self.job)
         env = Environment(
-            loader=PackageLoader("hera_analyzer.server", "templates"), autoescape=select_autoescape(default=True)
+            # the second folder has the report's parts, shared with the standalone report
+            loader=ChoiceLoader(
+                [PackageLoader("hera_analyzer.server", "templates"), PackageLoader("hera_analyzer", "templates")]
+            ),
+            autoescape=select_autoescape(default=True),
         )
         env.filters["local_time"] = local_time
         self.templates = Jinja2Templates(env=env)
@@ -218,7 +225,11 @@ class HeraServer:
             self.shutdown()
 
         app = FastAPI(title="hera", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
-        app.mount("/static", StaticFiles(packages=[("hera_analyzer.server", "static")]), name="static")
+        app.mount(
+            "/static",
+            StaticFiles(packages=[("hera_analyzer.server", "static"), ("hera_analyzer", "static")]),
+            name="static",
+        )
 
         @app.middleware("http")
         async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -247,15 +258,17 @@ class HeraServer:
 
         @app.get("/", response_class=HTMLResponse, dependencies=auth)
         def overview(request: Request, conn: Conn) -> Response:
-            """Show the supplies, the checks summary, the reports and the last sync runs."""
-            dashboard = Dashboard(conn, self.report_dir)
+            """Show the last bill of each utility, the checks summary, the supplies and the reports."""
+            dashboard = Dashboard(conn)
             return self._page(
                 request,
                 "overview.j2",
                 supplies=dashboard.supplies(),
                 counts=dashboard.finding_counts(),
                 reports=dashboard.reports(),
-                runs=dashboard.sync_runs(5),
+                last_bills=dashboard.last_bills(),
+                last_sync=dashboard.last_sync(),
+                syncing=self.job.running,
             )
 
         @app.get("/periods", response_class=HTMLResponse, dependencies=auth)
@@ -267,22 +280,32 @@ class HeraServer:
         ) -> Response:
             """List the billed periods, newest first per supply."""
             utility = utility if utility in UTILITIES else None
-            rows = Dashboard(conn, self.report_dir).periods(utility, supply or None)
+            rows = Dashboard(conn).periods(utility, supply or None)
             return self._page(request, "periods.j2", rows=rows, utility=utility, supply=supply or "")
 
         @app.get("/checks", response_class=HTMLResponse, dependencies=auth)
         def checks(request: Request, conn: Conn) -> Response:
             """List the findings of the last check run."""
-            return self._page(request, "checks.j2", findings=Dashboard(conn, self.report_dir).findings())
+            return self._page(request, "checks.j2", findings=Dashboard(conn).findings())
 
         @app.get("/syncs", response_class=HTMLResponse, dependencies=auth)
         def syncs(request: Request, conn: Conn) -> Response:
-            """List the latest sync runs."""
-            return self._page(request, "syncs.j2", runs=Dashboard(conn, self.report_dir).sync_runs(50))
+            """Explain the schedule, show the sync box and list the latest sync runs."""
+            return self._page(
+                request,
+                "syncs.j2",
+                runs=Dashboard(conn).sync_runs(SYNCS_SHOWN),
+                sync_at=self.config.sync_at,
+                inbox=self.config.inbox,
+                **self._sync_state(conn),
+            )
 
         @app.get("/sync/status", response_class=HTMLResponse, dependencies=auth)
         def sync_status(request: Request, conn: Conn) -> Response:
-            """Return the sync box; the page polls it while a run is in progress."""
+            """Return the sync box; the page polls it while a run is in progress.
+
+            The answer that ends the polling also brings the list of runs up to date.
+            """
             return self._sync_box(request, conn)
 
         @app.post("/sync", response_class=HTMLResponse, dependencies=[*auth, Depends(require_same_site)])
@@ -295,29 +318,17 @@ class HeraServer:
                 threading.Thread(target=self._run_manual, name="hera-sync-now", daemon=True).start()
             return self._sync_box(request, conn, message=message, starting=message is None)
 
-        @app.get(f"/reports/{PAGE}", dependencies=auth)
-        def report() -> FileResponse:
-            """Serve the report page written by the sync job.
-
-            Raises:
-                HTTPException: 404 before the page is written.
-            """
-            path = self.report_dir / PAGE
-            if not path.is_file():
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-            return FileResponse(path, media_type="text/html")
-
         self._add_actions(app, auth)
 
     def _add_actions(self, app: FastAPI, auth: list[Any]) -> None:
-        """Add the pages and endpoints of the other `hera` commands: import, reparse, check, report, export."""
+        """Add the pages and endpoints of the other `hera` commands: import, reparse, check, fix, reports, export."""
         post = [*auth, Depends(require_same_site)]
         Conn = Annotated[sqlite3.Connection, Depends(self.db)]  # noqa: N806 (a type alias)
 
         @app.get("/supplies", response_class=HTMLResponse, dependencies=auth)
         def supplies(request: Request, conn: Conn) -> Response:
             """List every supply with its code, and let each be labelled."""
-            return self._page(request, "supplies.j2", supplies=Dashboard(conn, self.report_dir).supplies())
+            return self._page(request, "supplies.j2", supplies=Dashboard(conn).supplies())
 
         @app.post("/supplies/{supply_id}/label", response_class=HTMLResponse, dependencies=post)
         def label(request: Request, supply_id: int, label: Annotated[str, Form()] = "") -> Response:
@@ -329,15 +340,44 @@ class HeraServer:
             """Run the checks, like `hera check`, and show the new findings."""
             return self._act(request, self.actions.check, refresh="_findings.j2")
 
+        @app.post("/checks/fix", response_class=HTMLResponse, dependencies=post)
+        def fix_findings(request: Request) -> Response:
+            """Repair the simple findings, like `hera check --fix`, and show what is left."""
+            return self._act(request, self.actions.fix, refresh="_findings.j2")
+
         @app.get("/reports", response_class=HTMLResponse, dependencies=auth)
         def reports(request: Request, conn: Conn) -> Response:
-            """List the report pages, with a button to write them again."""
-            return self._page(request, "reports.j2", reports=Dashboard(conn, self.report_dir).reports())
+            """Show the report, worked out from the database as it is now."""
+            writer = ReportWriter(conn)
+            found = writer.reports()
+            return self._page(
+                request,
+                "reports.j2",
+                data_json=writer.page_data(found) if found else None,
+                plotly=PLOTLY,
+                download_url="/reports/download",
+            )
 
-        @app.post("/reports/write", response_class=HTMLResponse, dependencies=post)
-        def write_reports(request: Request) -> Response:
-            """Write the reports again, like `hera report`."""
-            return self._act(request, self.actions.report, refresh="_report_list.j2")
+        @app.get(f"/reports/{PAGE}", dependencies=auth)
+        def old_report() -> RedirectResponse:
+            """Send bookmarks of the page this address had to the Reports tab (browsers keep the #tab)."""
+            return RedirectResponse("/reports")
+
+        @app.get("/reports/download", dependencies=auth)
+        def download_report(conn: Conn) -> HTMLResponse:
+            """Download the report as one file that works offline, as `hera report` writes it.
+
+            Raises:
+                HTTPException: 404 when no supply has billed consumption.
+            """
+            writer = ReportWriter(conn)
+            found = writer.reports()
+            if not found:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            return HTMLResponse(
+                writer.standalone(found),
+                headers={"Content-Disposition": f'attachment; filename="hera-report-{date.today()}.html"'},
+            )
 
         @app.get("/import", response_class=HTMLResponse, dependencies=auth)
         def import_page(request: Request) -> Response:
@@ -356,10 +396,17 @@ class HeraServer:
             return self._act(request, lambda: self.actions.reparse(everything))
 
         @app.get("/export", response_class=HTMLResponse, dependencies=auth)
-        def export_page(request: Request) -> Response:
-            """List the downloads: each view as CSV, the PDFs as a ZIP."""
+        def export_page(request: Request, conn: Conn) -> Response:
+            """List the downloads (each view as CSV, the PDFs as a ZIP) and how other tools can read the data."""
+            base_url = str(request.base_url).rstrip("/")
             return self._page(
-                request, "export.j2", exports=sorted(EXPORTS), sources=SOURCES, db_path=self.config.data.db_path
+                request,
+                "export.j2",
+                exports=sorted(EXPORTS),
+                sources=SOURCES,
+                db_path=self.config.data.db_path,
+                base_url=base_url,
+                agent_prompt=AgentPrompt(conn, self.templates.env).text(base_url, self.config.password is not None),
             )
 
         @app.get("/export/csv/{what}", dependencies=auth)
@@ -435,8 +482,8 @@ class HeraServer:
         if refresh:
             database = Database.open(self.config.data.db_path)
             try:
-                dashboard = Dashboard(database.conn, self.report_dir)
-                context.update(findings=dashboard.findings(), reports=dashboard.reports(), oob=True)
+                dashboard = Dashboard(database.conn)
+                context.update(findings=dashboard.findings(), oob=True)
             finally:
                 database.conn.close()
         return self.templates.TemplateResponse(request, "_action_result.j2", context)
@@ -453,22 +500,33 @@ class HeraServer:
     def _sync_box(
         self, request: Request, conn: sqlite3.Connection, message: str | None = None, starting: bool = False
     ) -> Response:
-        """Render the sync box: state, last run, next scheduled run, and the button."""
+        """Render the sync box alone; once no run is in progress, with the list of runs for the page to swap in."""
+        state = self._sync_state(conn, message, starting)
+        if not state["running"]:
+            state.update(runs=Dashboard(conn).sync_runs(SYNCS_SHOWN), oob=True)
+        return self.templates.TemplateResponse(request, "_sync_box.j2", state)
+
+    def _sync_state(
+        self, conn: sqlite3.Connection, message: str | None = None, starting: bool = False
+    ) -> dict[str, Any]:
+        """Return what the sync box shows: state, last run, next scheduled run, notifications.
+
+        Args:
+            conn: The database connection.
+            message: A note on the last press of the button, if any.
+            starting: Whether the button has just started a run.
+        """
         runs = SyncRunStore(conn).recent(1)
         running = self.job.running
-        return self.templates.TemplateResponse(
-            request,
-            "_sync_box.j2",
-            {
-                "running": starting or running,
-                # right after the button the run may not have started: its progress would be the last run's
-                "progress": self.job.progress.snapshot() if running and not starting else None,
-                "last": runs[0] if runs else None,
-                "next_run": self.scheduler.next_run if self.scheduler else None,
-                "message": message,
-                "notify_on": sorted(self.config.notify_on) if self.config.notifier else None,
-            },
-        )
+        return {
+            "running": starting or running,
+            # right after the button the run may not have started: its progress would be the last run's
+            "progress": self.job.progress.snapshot() if running and not starting else None,
+            "last": runs[0] if runs else None,
+            "next_run": self.scheduler.next_run if self.scheduler else None,
+            "message": message,
+            "notify_on": sorted(self.config.notify_on) if self.config.notifier else None,
+        }
 
     def _page(self, request: Request, template: str, **context: Any) -> Response:
         """Render a full page."""

@@ -277,10 +277,16 @@ class Importer:
 
         Returns:
             Its document id and the parser runs; the runs are None when the same content was
-            already imported (the id is then the existing document's).
+            already imported (the id is then the existing document's), or is a duplicate that
+            `hera check --fix` removed (the id is then that of the copy that stayed).
         """
         digest = sha256_of(pdf)
         row = self.conn.execute("SELECT id FROM documents WHERE sha256 = ?", (digest,)).fetchone()
+        if row is None:
+            # a copy that `hera check --fix` removed: the bill is in the archive under the other copy
+            row = self.conn.execute(
+                "SELECT kept_document_id AS id FROM removed_documents WHERE sha256 = ?", (digest,)
+            ).fetchone()
         if row:
             return int(row["id"]), None
         archived = self.data.archive_path_for(digest)

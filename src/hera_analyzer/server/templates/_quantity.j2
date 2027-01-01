@@ -1,0 +1,1 @@
+<td class="num" data-sort="{{ b.quantity if b.quantity is not none else "" }}">{% if b.kind == "adjustment" %}adjustment{% elif b.quantity is not none %}{{ "%g" | format(b.quantity) }} {{ b.unit }}{% else %}-{% endif %}</td>

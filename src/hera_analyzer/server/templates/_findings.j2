@@ -1,10 +1,10 @@
 <div id="findings" {% if oob %}hx-swap-oob="true"{% endif %}>
 {% if findings %}
-<table>
+<table class="sortable asc n-last">
   <thead><tr><th>Severity</th><th>Check</th><th>Finding</th></tr></thead>
   <tbody>
   {% for f in findings %}
-    <tr><td><span class="badge {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.check_name }}</td><td>{{ f.message }}</td></tr>
+    <tr><td data-sort="{{ {"error": 0, "warning": 1, "info": 2}[f.severity] }}"><span class="badge {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.check_name }}</td><td>{{ f.message }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

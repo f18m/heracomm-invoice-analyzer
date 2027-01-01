@@ -10,10 +10,36 @@
     The data stays on this machine; you can also <a href="/export">export it</a> or read it from Grafana.</p>
 </section>
 
-<div hx-get="/sync/status" hx-trigger="load" hx-swap="outerHTML"><section class="box"><h2>Sync</h2><p>…</p></section></div>
+<section class="box">
+  <h2>Last Bill</h2>
+  {% if last_bills %}
+  <table class="sortable asc n-last">
+    <thead><tr><th>Utility</th><th>Supply</th><th>Issued</th><th>From</th><th>To</th><th class="num">Usage</th><th class="num">Total EUR</th><th>Added</th></tr></thead>
+    <tbody>
+    {% for b in last_bills %}
+      <tr>
+        <td>{{ b.utility }}</td>
+        <td>{{ b.supply_name }}</td>
+        <td data-sort="{{ b.issue_date or "" }}">{{ b.issue_date or "-" }}</td>
+        <td>{{ b.period_start }}</td>
+        <td>{{ b.period_end }}</td>
+        {% include "_quantity.j2" %}
+        <td class="num" data-sort="{{ b.total_eur if b.total_eur is not none else "" }}">{% if b.total_eur is not none %}{{ "%.2f" | format(b.total_eur) }}{% else %}-{% endif %}</td>
+        <td data-sort="{{ b.imported_at }}">{{ b.imported_at | local_time }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No bills yet. <a href="/import">Import some PDFs</a>, put them in the inbox folder, or set up the portal accounts, then press "Sync now" on the <a href="/syncs">Schedule</a> page.</p>
+  {% endif %}
+  <p class="muted">{% if syncing %}Looking for new bills now: see the <a href="/syncs">Schedule</a> page.
+    {%- elif last_sync %}Last checked on {{ last_sync.finished_at | local_time }}{% if last_sync.status == "failed" %} <span class="badge failed">failed</span> <a href="/syncs">see why</a>{% endif %}
+    {%- else %}Never checked for new bills yet.{% endif %}</p>
+</section>
 
 <section class="box">
-  <h2>Checks</h2>
+  <h2>Data Consistency</h2>
   <p>
     <span class="badge error">{{ counts.error }} error(s)</span>
     <span class="badge warning">{{ counts.warning }} warning(s)</span>
@@ -25,8 +51,8 @@
 <section class="box">
   <h2>Supplies</h2>
   {% if supplies %}
-  <table>
-    <thead><tr><th>Utility</th><th>Supply</th><th>From</th><th>To</th><th class="num">Periods</th><th></th></tr></thead>
+  <table class="sortable asc n-last">
+    <thead><tr><th>Utility</th><th>Supply</th><th>From</th><th>To</th><th class="num">Periods</th><th class="no-sort"></th></tr></thead>
     <tbody>
     {% for s in supplies %}
       <tr>
@@ -41,12 +67,18 @@
     </tbody>
   </table>
   {% else %}
-  <p>No bills yet. <a href="/import">Import some PDFs</a>, put them in the inbox folder, or set up the portal accounts, then press "Sync now".</p>
+  <p>No supplies yet: they are found in the bills.</p>
   {% endif %}
 </section>
 
 <section class="box">
   <h2>Reports</h2>
-  {% include "_report_list.j2" %}
+  {% if reports %}
+  <ul>
+    {% for r in reports %}<li><a href="{{ r.href }}">{{ r.label }}</a></li>{% endfor %}
+  </ul>
+  {% else %}
+  <p>Nothing to report yet.</p>
+  {% endif %}
 </section>
 {% endblock %}

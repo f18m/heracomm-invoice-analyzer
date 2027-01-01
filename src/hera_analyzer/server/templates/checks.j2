@@ -1,9 +1,15 @@
 {% extends "base.j2" %}
-{% block title %}Checks{% endblock %}
+{% block title %}Data Consistency{% endblock %}
 {% block content %}
 <p>Findings of the last check run (after each sync and import), as <code>hera check</code> lists them.</p>
 <p><button hx-post="/checks/run" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="this">Run the checks now</button>
-  <span class="htmx-indicator">checking…</span></p>
+  <button class="secondary" hx-post="/checks/fix" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="this"
+    hx-confirm="Fix the simple findings? Bills imported twice are reduced to one copy (the other PDF moves to the removed folder of the data folder), and bills read by an older version are read again.">Fix</button>
+  <span class="htmx-indicator">working…</span></p>
+<p class="muted"><strong>Fix</strong> repairs the findings that need no decision, as <code>hera check --fix</code> does:
+  <code>duplicate_bill</code>, by removing the later copy of a bill imported twice (its PDF is kept, in the data folder's
+  <code>removed</code> folder), and <code>parser_outdated</code>, by reading the archived PDFs again. Other findings,
+  such as gaps, need you to look at the bill.</p>
 <div id="action-result"></div>
 {% include "_findings.j2" %}
 {% endblock %}

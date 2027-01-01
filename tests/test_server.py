@@ -1,5 +1,6 @@
 """The web UI of `hera serve`, through FastAPI's test client. All data is made up."""
 
+import html
 import re
 import time as clock
 from datetime import time
@@ -7,7 +8,7 @@ from datetime import time
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import legacy_bill, make_pdf
+from conftest import gas_bill, legacy_bill, make_pdf
 from hera_analyzer.cli import main
 from hera_analyzer.cli.server_commands import is_loopback, ui_password
 from hera_analyzer.jobs import SyncRunStore
@@ -82,21 +83,6 @@ def test_sync_now_refuses_cross_site_requests(client):
     assert client.post("/sync", auth=AUTH).status_code == 403
     evil = {**HTMX, "Origin": "http://evil.example"}
     assert client.post("/sync", auth=AUTH, headers=evil).status_code == 403
-
-
-def test_report_page_is_served_and_nothing_else(server, client):
-    """Serve the report page the sync wrote, link each supply's tab, and refuse other paths."""
-    assert client.get("/reports/index.html", auth=AUTH).status_code == 404  # not written yet
-    client.post("/sync", auth=AUTH, headers=HTMX)
-    wait_for_sync(server)
-    overview = client.get("/", auth=AUTH).text
-    assert re.search(r'href="/reports/index.html#electricity-\d+">Electricity IT001E00000001<', overview)
-    page = client.get("/reports/index.html", auth=AUTH)
-    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
-    assert client.get("/reports/index.html").status_code == 401
-    assert client.get("/reports/other.html", auth=AUTH).status_code in (404, 405)
-    assert client.get("/reports/electricity_IT001E00000001/consumi_settimanali.html", auth=AUTH).status_code == 404
-    assert client.get("/reports/..%2Fhera.db", auth=AUTH).status_code in (404, 405)
 
 
 def test_labels_are_escaped(server, client, conn):
@@ -233,7 +219,7 @@ def test_polling_requests_stay_out_of_the_access_log():
 
 # ---- the other hera actions in the web UI (import, reparse, check, report, label, export) ----
 
-ACTIONS = ["/checks/run", "/reports/write", "/reparse", "/supplies/1/label", "/notify/test"]
+ACTIONS = ["/checks/run", "/checks/fix", "/reparse", "/supplies/1/label", "/notify/test"]
 
 
 def bill_pdf(tmp_path, name="upload.pdf", **kwargs):
@@ -306,8 +292,8 @@ def test_upload_without_a_pdf_says_so(client):
     assert "Nothing to import: choose PDF or ZIP files." in response.text and "failed" in response.text
 
 
-def test_reparse_checks_and_reports_from_the_ui(client, tmp_path):
-    """Parse again, run the checks and write the reports from their buttons."""
+def test_reparse_and_checks_from_the_ui(client, tmp_path):
+    """Parse again and run the checks from their buttons."""
     upload(client, [("bill.pdf", bill_pdf(tmp_path))])
     assert (
         "Parsed 1 document(s) again."
@@ -317,11 +303,6 @@ def test_reparse_checks_and_reports_from_the_ui(client, tmp_path):
     checks = client.post("/checks/run", auth=AUTH, headers=HTMX).text
     assert "Checks run." in checks and "checks: 0 error(s)" in checks
     assert '<div id="findings" hx-swap-oob="true">' in checks
-
-    reports = client.post("/reports/write", auth=AUTH, headers=HTMX).text
-    assert "Wrote the report: index.html." in reports and '<div id="report-list" hx-swap-oob="true">' in reports
-    assert "/reports/index.html#electricity-" in reports
-    assert "Open the report" in client.get("/reports", auth=AUTH).text
 
 
 def test_supply_labels_are_set_and_removed(client, conn, tmp_path):
@@ -333,7 +314,8 @@ def test_supply_labels_are_set_and_removed(client, conn, tmp_path):
     response = client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": " Casa "})
     assert "Label set to &#39;Casa&#39;." in response.text
     assert conn.execute("SELECT label FROM supplies").fetchone()[0] == "Casa"
-    assert ">Electricity Casa</a>" in client.get("/reports", auth=AUTH).text  # the report shows the new label
+    assert ">Electricity Casa</a>" in client.get("/", auth=AUTH).text
+    assert '"name":"Casa"' in client.get("/reports", auth=AUTH).text  # the report shows the new label
 
     client.post(f"/supplies/{supply_id}/label", auth=AUTH, headers=HTMX, data={"label": ""})
     assert conn.execute("SELECT label FROM supplies").fetchone()[0] is None
@@ -355,7 +337,8 @@ def test_actions_wait_for_a_running_sync(server, client):
         ("/periods", "Periods"),
         ("/reports", "Reports"),
         ("/export", "Export"),
-        ("/syncs", "Sync runs"),
+        ("/checks", "Data Consistency"),
+        ("/syncs", "Schedule"),
     ],
 )
 def test_the_current_tab_is_marked(client, path, tab):
@@ -369,14 +352,7 @@ def test_overview_says_what_the_program_does(client):
     """Describe the program at the top of the overview."""
     page = client.get("/", auth=AUTH).text
     assert "<h2>What this does</h2>" in page
-    assert page.index("What this does") < page.index("<h2>Checks</h2>")
-
-
-def test_reports_page_puts_the_rewrite_button_last_and_says_it_is_rarely_needed(client):
-    """Show the report first; the button comes after it, with the note that the report updates by itself."""
-    page = client.get("/reports", auth=AUTH).text
-    assert page.index("<h2>Report</h2>") < page.index('hx-post="/reports/write"')
-    assert "Normally not needed" in page
+    assert page.index("What this does") < page.index("<h2>Last Bill</h2>")
 
 
 def test_export_page_explains_how_to_connect_grafana(client, data):
@@ -468,3 +444,118 @@ def test_the_shell_hera_variables_do_not_reach_the_tests():
     import os
 
     assert not [name for name in os.environ if name.startswith("HERA_")]
+
+
+def test_overview_shows_the_last_bill_of_each_utility(client, conn, tmp_path):
+    """Show the newest bill per utility, and when the portal was last checked, without the sync box."""
+    assert "Never checked for new bills yet." in client.get("/", auth=AUTH).text
+    old = bill_pdf(tmp_path, "old.pdf", start="01.01.2025", end="28.02.2025", issued="10.03.2025")
+    new = bill_pdf(tmp_path, "new.pdf", start="01.03.2025", end="30.04.2025", issued="12.05.2025", totale="99,50")
+    make_pdf(tmp_path / "gas.pdf", [gas_bill()])
+    upload(client, [("new.pdf", new), ("old.pdf", old), ("gas.pdf", (tmp_path / "gas.pdf").read_bytes())])
+    with conn:
+        conn.execute(
+            "INSERT INTO sync_runs (trigger, started_at, finished_at, status)"
+            " VALUES ('schedule', '2026-12-18T10:00:00+00:00', '2026-12-18T10:01:00+00:00', 'failed')"
+        )
+    page = client.get("/", auth=AUTH).text
+    box = page[page.index("<h2>Last Bill</h2>") : page.index("<h2>Data Consistency</h2>")]
+    assert re.findall(r"<td>(electricity|gas|water)</td>", box) == ["electricity", "gas"]
+    assert "2025-05-12" in box and "99.50" in box and "2025-02-28" not in re.sub(r"(?s)<td>gas.*", "", box)
+    assert f"Last checked on {local_time('2026-12-18T10:01:00+00:00')}" in box
+    assert "failed" in box  # a check that went wrong does not pass for a good one
+    assert "Sync now</button>" not in page and 'id="sync-box"' not in page
+
+
+def test_schedule_page_explains_the_daily_sync(client, data, inbox):
+    """Say when the sync runs, or how to set it, above the button and the past syncs."""
+    page = client.get("/syncs", auth=AUTH).text
+    assert "every day at 06:30" in page and "HERA_SYNC_AT" in page
+    assert page.index("What runs, and when") < page.index("Sync now</button>") < page.index("Past syncs")
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox)).app()) as unscheduled:
+        page = unscheduled.get("/syncs").text
+    assert "No daily sync is set" in page and "HERA_SYNC_AT=06:30" in page
+
+
+def test_the_end_of_a_sync_updates_the_list_of_runs(server, client):
+    """Bring the new run into the list when the polling of the sync box ends."""
+    assert 'id="sync-runs"' not in client.post("/sync", auth=AUTH, headers=HTMX).text
+    wait_for_sync(server)
+    status = client.get("/sync/status", auth=AUTH).text
+    assert '<div id="sync-runs" hx-swap-oob="true">' in status and "<td>manual</td>" in status
+    assert "every 2s" not in status
+
+
+def test_report_is_part_of_the_reports_tab(client, tmp_path):
+    """Show the report inside the web UI's page, drawn without any outside script."""
+    empty = client.get("/reports", auth=AUTH).text
+    assert "Nothing to report yet" in empty and "plotly" not in empty
+    assert client.get("/reports/download", auth=AUTH).status_code == 404
+
+    upload(client, [("bill.pdf", bill_pdf(tmp_path))])
+    page = client.get("/reports", auth=AUTH).text
+    assert 'aria-current="page">Reports</a>' in page and 'id="chart-weeks"' in page and 'id="report-data"' in page
+    assert "<iframe" not in page and "cdn.plot.ly" not in page and page.count("<html") == 1
+    assert 'href="/reports/download" download>Download for offline view</a>' in page
+    assert client.get("/static/plotly-basic.min.js").status_code == 200
+    assert re.search(r'href="/reports#electricity-\d+">Electricity IT001E00000001<', client.get("/", auth=AUTH).text)
+
+
+def test_report_download_is_one_offline_file(client, tmp_path):
+    """Download the standalone report, behind the password; old addresses lead to the tab."""
+    upload(client, [("bill.pdf", bill_pdf(tmp_path))])
+    response = client.get("/reports/download", auth=AUTH)
+    assert re.fullmatch(r'attachment; filename="hera-report-[\d-]{10}\.html"', response.headers["content-disposition"])
+    assert "plotly.js (basic" in response.text and "/static/" not in response.text
+    assert client.get("/reports/download").status_code == 401
+
+    old = client.get("/reports/index.html", auth=AUTH, follow_redirects=False)
+    assert old.is_redirect and old.headers["location"] == "/reports"
+    assert client.get("/reports/..%2Fhera.db", auth=AUTH).status_code in (404, 405)
+
+
+def test_fix_button_repairs_the_simple_findings(client, conn, tmp_path):
+    """Remove a bill's second copy from the Data Consistency page, and refresh the findings."""
+    text = legacy_bill()
+    make_pdf(tmp_path / "copy.pdf", ["Copia conforme\n", text])
+    upload(client, [("bill.pdf", bill_pdf(tmp_path)), ("copy.pdf", (tmp_path / "copy.pdf").read_bytes())])
+    page = client.get("/checks", auth=AUTH).text
+    assert "<td>duplicate_bill</td>" in page and 'hx-post="/checks/fix"' in page
+
+    fixed = client.post("/checks/fix", auth=AUTH, headers=HTMX).text
+    assert "1 fix(es) made." in fixed and "removed copy.pdf, a copy of bill.pdf" in fixed
+    assert '<div id="findings" hx-swap-oob="true">' in fixed and "<td>duplicate_bill</td>" not in fixed
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+    assert "Nothing that can be fixed automatically." in client.post("/checks/fix", auth=AUTH, headers=HTMX).text
+
+
+@pytest.mark.parametrize("path", ["/", "/periods", "/supplies", "/checks", "/syncs"])
+def test_every_table_is_sortable(server, client, tmp_path, path):
+    """Let every table be sorted, by every column with a title."""
+    make_pdf(tmp_path / "copy.pdf", ["Copia conforme\n", legacy_bill()])
+    upload(client, [("bill.pdf", bill_pdf(tmp_path)), ("copy.pdf", (tmp_path / "copy.pdf").read_bytes())])
+    client.post("/sync", auth=AUTH, headers=HTMX)
+    wait_for_sync(server)
+    page = client.get(path, auth=AUTH).text
+    tables = re.findall(r"<table[^>]*>", page)
+    assert tables and all('class="sortable' in t for t in tables)
+    assert re.findall(r'<th class="no-sort">([^<]*)</th>', page) in ([], [""])
+    assert "/static/sortable.min.js" in page
+
+
+def test_agent_prompt_describes_every_export_without_the_password(client, data, inbox, tmp_path):
+    """Tell an AI agent the address, the login and each export with its columns, never the password."""
+    from hera_analyzer.export import EXPORT_HELP, EXPORTS
+
+    assert list(EXPORT_HELP) == list(EXPORTS)
+    page = client.get("/export", auth=AUTH).text
+    assert "<h2>For Your AI agent</h2>" in page and PASSWORD not in page
+    prompt = html.unescape(re.search(r'(?s)<textarea id="agent-prompt"[^>]*>(.*?)</textarea>', page).group(1))
+    assert "Base address: http://testserver\n" in prompt and "HTTP basic authentication" in prompt
+    for what in EXPORTS:
+        header = client.get(f"/export/csv/{what}", auth=AUTH).text.splitlines()[0]
+        assert f"- GET /export/csv/{what}: {EXPORT_HELP[what]}\n  Columns: {header.replace(',', ', ')}\n" in prompt
+    for path in re.findall(r"GET (/\S+?):", prompt):
+        assert client.get(path, auth=AUTH).status_code in (200, 404 if path == "/reports/download" else 200)
+    with TestClient(HeraServer(ServerConfig(data, None, None, inbox)).app()) as open_client:
+        assert "No password is set on the server" in open_client.get("/export").text

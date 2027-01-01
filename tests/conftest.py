@@ -45,6 +45,7 @@ def legacy_bill(
     totale="143,85",
     pod=POD,
     issued="10.03.2025",
+    acconti=None,
 ):
     """Return the text of a made-up electricity bill page in the legacy layout."""
     lines = [
@@ -53,6 +54,7 @@ def legacy_bill(
         f"POD (Punto di prelievo): {pod}" if pod else "",
         f"Consumo fatturato (Chilowatt orari) {f1} {f23} {total_kwh} kWh",
         f"Spesa per la materia energia {materia} €" if materia else "",
+        f"Acconti spesa per la materia energia\n{acconti} €" if acconti else "",
         f"Spesa per il trasporto e la gestione del contatore {trasporto} €" if trasporto else "",
         f"Spesa per oneri di sistema {oneri} €" if oneri else "",
         f"Totale imposte e IVA {imposte} €" if imposte else "",
@@ -73,7 +75,18 @@ Punto di prelievo (POD):
 {pod}
 Consumo fatturato (Chilowatt orari) 100 200 300
 Quota per consumi 300 kWh 90,00 €
+0,300000 €/kWh
+di cui spesa per la vendita di energia elettrica*
+66,00 €
+0,220000 €/kWh
+di cui spesa per la rete e gli oneri generali di sistema**
+24,00 €
+0,080000 €/kWh
 Quota fissa e quota potenza 2 mesi 25,00 €
+12,500000 €/mese
+di cui spesa per la vendita di energia elettrica*
+20,00 €
+10,000000 €/mese
 3 kW per 2 mesi 10,00 €
 Accise e IVA 20,00 €
 Totale bolletta 145,00 €

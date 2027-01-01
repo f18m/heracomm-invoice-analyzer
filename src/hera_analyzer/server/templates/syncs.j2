@@ -1,24 +1,21 @@
 {% extends "base.j2" %}
-{% block title %}Sync runs{% endblock %}
+{% block title %}Schedule{% endblock %}
 {% block content %}
-{% if runs %}
-<table>
-  <thead><tr><th>Started</th><th>Trigger</th><th>Status</th><th class="num">Seconds</th><th class="num">Inbox</th><th class="num">Downloaded</th><th>Details</th></tr></thead>
-  <tbody>
-  {% for r in runs %}
-    <tr>
-      <td>{{ r.started_at | local_time }}</td>
-      <td>{{ r.trigger }}</td>
-      <td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
-      <td class="num">{{ r.duration_s if r.duration_s is not none else "-" }}</td>
-      <td class="num">{{ r.inbox_imported }}</td>
-      <td class="num">{{ r.downloaded }}</td>
-      <td><pre>{{ r.message or "" }}</pre></td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-{% else %}
-<p>No sync has run yet.</p>
-{% endif %}
+<section class="box about">
+  <h2>What runs, and when</h2>
+  <p>HERA Invoice Analyzer can look for new bills by itself. At each sync it signs in to Hera's portal with the
+    accounts you configured and downloads the bills that are not in the archive yet{% if inbox %}, imports the PDFs
+    dropped in the inbox folder{% endif %}, reads the meter readings, then updates the checks and the report.</p>
+  {% if sync_at %}
+  <p>A sync runs <strong>every day at {{ sync_at.strftime("%H:%M") }}</strong> (the server's local time), as set by
+    <code>HERA_SYNC_AT</code>. To move it, change that setting and restart the server. You can also start one at any time with <strong>Sync now</strong>.</p>
+  {% else %}
+  <p><strong>No daily sync is set</strong>: a sync only runs when you press <strong>Sync now</strong>. To run it every
+    day, set <code>HERA_SYNC_AT</code> to a local time, e.g. <code>HERA_SYNC_AT=06:30</code>, and restart the server.</p>
+  {% endif %}
+</section>
+{% include "_sync_box.j2" %}
+<h2>Past syncs</h2>
+<p>The syncs with Hera's portal that looked for new bills to download, newest first, scheduled or manual.</p>
+{% include "_sync_runs.j2" %}
 {% endblock %}

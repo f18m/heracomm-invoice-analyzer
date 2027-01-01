@@ -154,7 +154,7 @@
       "id": 3,
       "type": "stat",
       "title": "Errors",
-      "description": "Findings of severity error in the last check run (see hera check or the frontend's Checks page).",
+      "description": "Findings of severity error in the last check run (see hera check or the web UI's Data Consistency page).",
       "datasource": {
         "type": "frser-sqlite-datasource",
         "uid": "hera-sqlite"
@@ -217,7 +217,7 @@
       "id": 4,
       "type": "stat",
       "title": "Warnings",
-      "description": "Findings of severity warning in the last check run (see hera check or the frontend's Checks page).",
+      "description": "Findings of severity warning in the last check run (see hera check or the web UI's Data Consistency page).",
       "datasource": {
         "type": "frser-sqlite-datasource",
         "uid": "hera-sqlite"

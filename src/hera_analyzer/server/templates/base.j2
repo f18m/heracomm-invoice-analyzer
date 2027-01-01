@@ -9,14 +9,17 @@
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js"></script>
-</head>
+  <script src="/static/sortable.min.js"></script>
+  <script src="/static/sortable.a11y.min.js"></script>
+  <script src="/static/app.js"></script>
+{% block head %}{% endblock %}</head>
 <body>
   <header>
     <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="28" height="28"> HERA Invoice Analyzer</a>
     <nav>
       {%- set here = request.url.path %}
-      {%- for path, name in [("/", "Overview"), ("/periods", "Periods"), ("/supplies", "Supplies"), ("/checks", "Checks"),
-                              ("/reports", "Reports"), ("/import", "Import"), ("/export", "Export"), ("/syncs", "Sync runs")] %}
+      {%- for path, name in [("/", "Overview"), ("/periods", "Periods"), ("/supplies", "Supplies"), ("/checks", "Data Consistency"),
+                              ("/reports", "Reports"), ("/import", "Import"), ("/export", "Export"), ("/syncs", "Schedule")] %}
       <a href="{{ path }}"{% if here == path or (path != "/" and here.startswith(path ~ "/")) %} aria-current="page"{% endif %}>{{ name }}</a>
       {%- endfor %}
     </nav>

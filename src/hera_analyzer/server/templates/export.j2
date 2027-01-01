@@ -19,6 +19,15 @@
   </ul>
 </section>
 <section class="box">
+  <h2>For Your AI agent</h2>
+  <p>Give this prompt to an AI tool that can make web requests from your network: it explains how to connect to this
+    server, which data it can read and how to interpret it.{% if "HERA_UI_PASSWORD" in agent_prompt %} It does not
+    contain the password: the tool will ask you for it.{% endif %} The data then goes to that tool's provider, supply
+    codes included.</p>
+  <textarea id="agent-prompt" class="prompt" rows="16" readonly spellcheck="false" aria-label="Prompt for an AI agent" data-base-url="{{ base_url }}">{{ agent_prompt }}</textarea>
+  <p><button type="button" data-copy="agent-prompt">Copy the prompt</button></p>
+</section>
+<section class="box">
   <h2>Grafana</h2>
   <p>Grafana can chart the database directly; there is nothing to export.</p>
   <ul>
