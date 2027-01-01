@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hera_analyzer.cli.base import UTILITIES, Command, Console, add_verbose, open_db, refresh
 from hera_analyzer.config import DataDir
+from hera_analyzer.fixes import Fixer
 from hera_analyzer.importer import Importer
 from hera_analyzer.models import PeriodKind, Severity
 from hera_analyzer.parsing import PdfTextReader
@@ -64,22 +65,33 @@ class ReparseCommand(Command):
 
 
 class CheckCommand(Command):
-    """`hera check`: run the consistency checks."""
+    """`hera check`: run the consistency checks, and fix the findings that need no decision."""
 
     name = "check"
-    help = "Run the consistency checks. Exit code 1 if any error is found."
+    help = "Run the consistency checks, or fix simple findings. Exit code 1 if any error is found."
+    description = (
+        "Run the consistency checks. Exit code 1 if any error is found. With --fix, first repair the findings "
+        "that need no decision: duplicate_bill (the later copy of a bill imported twice is removed, its PDF moved "
+        "to the data folder's removed/) and parser_outdated (the documents are read again, as `hera reparse` does)."
+    )
 
     def __init__(self, console: Console) -> None:
         """Print through this console."""
         self.console = console
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Add -v; see Command.add_arguments."""
+        """Add --fix and -v; see Command.add_arguments."""
+        parser.add_argument(
+            "--fix", action="store_true", help="first repair what needs no decision: duplicate bills, outdated readings"
+        )
         add_verbose(parser, "also show info-level findings")
 
     def run(self, args: argparse.Namespace, data: DataDir) -> int:
-        """Run the checks; exit code 1 if any error is found."""
-        findings = refresh(open_db(data))
+        """Fix if asked, then run the checks; exit code 1 if any error is found."""
+        conn = open_db(data)
+        if args.fix:
+            self.console.fixes(Fixer(conn, data).run())
+        findings = refresh(conn)
         self.console.findings(findings, args.verbose)
         return 1 if any(f.severity == Severity.ERROR for f in findings) else 0
 

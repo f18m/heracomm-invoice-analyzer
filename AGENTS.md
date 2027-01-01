@@ -22,7 +22,10 @@ src/hera_analyzer/
                   holds the helpers shared by the Hera layouts
   analysis.py     DailyUsage: daily usage table rebuilt from the periods
   checks.py       Checker and one Check class per check (gaps, overlaps, prices, partial reads)
-  report.py       ReportWriter, SupplyReportBuilder: the HTML report page (templates/*.j2)
+  fixes.py        Fixer and one Fix class per repair of `hera check --fix` (duplicates, old readings)
+  report.py       ReportWriter, SupplyReportBuilder: the report; templates/_report_*.j2 are its parts,
+                  shared by the web UI's Reports tab and the standalone page (report.html.j2)
+  static/         the vendored Plotly basic build, for both of them
   export.py       CsvExporter, PdfExporter
   portal.py       PortalClient: Hera portal API client
   sync.py         PortalSync, BillMatcher, PortalBillStore: portal bills -> archive
@@ -32,8 +35,9 @@ src/hera_analyzer/
                   web UI's actions apart from a sync), SyncProgress, SyncRunStore
   notify.py       notifications after a sync run: RunNotices builds them, AppriseNotifier sends
   server/         `hera serve` (needs the `server` extra): HeraServer (FastAPI app, templates/*.j2,
-                  static/ with the vendored htmx and the icons), DailyScheduler, Dashboard (the
-                  pages' reads), ArchiveActions (import, reparse, check, report, label, exports)
+                  static/ with the vendored htmx and sortable-tablesort, and the icons), DailyScheduler, Dashboard (the
+                  pages' reads), ArchiveActions (import, reparse, check, fix, label, exports),
+                  AgentPrompt (the Export page's prompt for AI agents)
 Dockerfile, compose.yaml, docker/   the image and the Docker Compose setup for users (hera serve +
                   Grafana with its provisioned datasource and dashboards; tests/test_grafana.py runs
                   their queries); compose.dev.yaml builds from the checkout; `make compose-bundle`

@@ -46,7 +46,7 @@ where = ["src"]
 cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [tool.setuptools.package-data]
-hera_analyzer = ["migrations/*.sql", "templates/*.j2", "server/templates/*.j2", "server/static/*"]
+hera_analyzer = ["migrations/*.sql", "templates/*.j2", "static/*", "server/templates/*.j2", "server/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

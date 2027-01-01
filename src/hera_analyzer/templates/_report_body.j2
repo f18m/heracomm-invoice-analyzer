@@ -1,0 +1,66 @@
+{# The report itself, without a page around it: data_json, and download_url in the web UI only. All data comes from
+   report.py as JSON; _report_script.js.j2 only chooses what to show and draws it. Text from the data (labels,
+   codes) is put in the page with textContent, never as HTML. #}
+<div class="report">
+{% if download_url %}
+<div class="toolbar">
+    <p>Weekly usage and cost per supply, compared with earlier years.</p>
+    <a class="download" href="{{ download_url }}" download>Download for offline view</a>
+</div>
+{% endif %}
+<nav class="tabs" role="tablist" id="tabs"></nav>
+<div class="controls">
+    <div class="group" id="year-group">
+        <span class="label">Year</span>
+        <button class="step" id="prev-year" title="Previous year (←)" aria-label="Previous year">◀</button>
+        <span id="years" class="group"></span>
+        <button class="step" id="next-year" title="Next year (→)" aria-label="Next year">▶</button>
+    </div>
+    <div class="group" id="baseline-group">
+        <span class="label">Baseline</span>
+        <span id="baselines" class="group"></span>
+    </div>
+</div>
+<div class="panel headline" id="headline"></div>
+<div class="cards" id="cards"></div>
+<section class="panel">
+    <h2 id="weeks-title">Weekly usage</h2>
+    <div class="chart" id="chart-weeks"></div>
+</section>
+<section class="panel">
+    <h2>Running total over the billed days</h2>
+    <div class="chart small" id="chart-cumulative"></div>
+</section>
+<section class="panel">
+    <h2>Yearly totals</h2>
+    <div class="chart small" id="chart-years"></div>
+</section>
+<section class="notes">
+    <p><strong>Weeks</strong> are the 52 slices of the calendar year: week 1 is 1–7 January, and week 52 runs
+    to 31 December (8 or 9 days). A bill's usage is spread evenly over the days it covers. Lighter bars are
+    weeks only partly covered.</p>
+    <p><strong>From the portal</strong> (dotted bars): days no bill covers, filled by <code>hera portal sync</code>
+    from the portal's usage history, else from the difference between two actual meter readings spread over the
+    days between them. They count as covered days, with no cost; billed days never change.</p>
+    <p><strong>Baseline</strong>: for each week, the usage per day of the chosen complete earlier years
+    (at least 90% of their days billed), averaged and scaled to the week's days; the shaded band runs from the
+    lowest to the highest of those years. The comparison counts only the days billed in the selected year:
+    the latest weeks are billed later.</p>
+    <p><strong>Year-end estimate</strong> (latest year only, while not fully billed): the days not billed
+    yet, including any gap, get the baseline's usage scaled by how far the year runs from it so far ("at this
+    pace"), priced at the year's own cost per unit, all charges included. It is a rough guide, not a forecast of the weather.</p>
+    <p><strong>Average price</strong> is what you paid to buy each unit, without transport, system charges, fixed
+    network fees and taxes: the cost of the energy or gas itself over the year's bills ("Spesa per la materia", or "di
+    cui spesa per la vendita" of the "Quota per consumi" on bills from late 2025; "Quota acquedotto" for water), divided
+    by the units bought, so a large bill counts more than a small one. A bill across two years counts in each for its
+    days. Bills before the late 2025 layout can include a monthly fee of the supplier in that line, without
+    saying how much: it raises the price of years with little usage.</p>
+    <p><strong>Cost</strong> on the weekly charts and cards is that of the billed usage; the yearly chart also
+    adds the cost-only adjustments of each year. Faded yearly bars are years with less than 90% of their days
+    billed. Keys: <kbd>←</kbd> <kbd>→</kbd> change the year.</p>
+</section>
+</div>
+<script id="report-data" type="application/json">{{ data_json | safe }}</script>
+<script>
+{% include "_report_script.js.j2" %}
+</script>

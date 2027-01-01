@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from conftest import flat_bill, import_bills, legacy_bill
+from conftest import bill_2026, flat_bill, gas_bill_2026, import_bills, legacy_bill, make_pdf, water_bill
 from hera_analyzer import PROJECT_URL, __version__
 from hera_analyzer.report import PAGE, ReportWriter, SupplyReportBuilder, week_bounds
 
@@ -198,3 +198,63 @@ def test_nothing_is_written_without_billed_usage(conn, tmp_path):
     """Write no page when no supply has billed consumption."""
     assert ReportWriter(conn).write(tmp_path / "report") == []
     assert not (tmp_path / "report").exists()
+
+
+def yearly_prices(conn):
+    """Return (utility, year, average price, bills) for every supply's year."""
+    return [
+        (r.utility, year, w.purchase_price, w.purchase_bills)
+        for r in ReportWriter(conn).reports()
+        for year, w in r.years.items()
+    ]
+
+
+def test_average_price_is_of_the_energy_alone_weighted_by_usage(conn, data, tmp_path):
+    """Divide what the year's bills charge for the energy itself by the energy bought, large bills counting more."""
+    small = legacy_bill("01.01.2025", "31.01.2025", "0", "100", "100", materia="40,00", totale="100,00")
+    large = legacy_bill("01.02.2025", "28.02.2025", "0", "900", "900", materia="90,00", totale="300,00")
+    import_bills(conn, data, tmp_path / "in", [small, large])
+    # (40 + 90) / (100 + 900); the mean of the two prices would be 0.25, the whole cost per kWh 0.40
+    assert yearly_prices(conn) == [("electricity", 2025, 0.13, 2)]
+
+
+def test_average_price_takes_off_the_estimates_already_charged(conn, data, tmp_path):
+    """Subtract "Acconti spesa per la materia energia": the billed kWh are net of them too."""
+    import_bills(conn, data, tmp_path / "in", [legacy_bill(materia="100,00", acconti="-30,00")])
+    assert yearly_prices(conn) == [("electricity", 2025, 0.2, 1)]  # 70 EUR for 350 kWh
+
+
+def test_average_price_on_2026_bills_is_the_suppliers_part(conn, data, tmp_path):
+    """Use the per-unit "di cui spesa per la vendita", not the network's part nor the monthly fee."""
+    make_pdf(tmp_path / "in" / "gas.pdf", gas_bill_2026())
+    import_bills(conn, data, tmp_path / "in", [bill_2026()])
+    # 66 EUR for 300 kWh; 8.29 EUR for 17.267138 Smc
+    assert yearly_prices(conn) == [("electricity", 2026, 0.22, 1), ("gas", 2026, 0.4801, 1)]
+
+
+def test_average_price_of_water_is_on_the_volume_before_deductions(conn, data, tmp_path):
+    """Divide "quota acquedotto" by the measured and estimated volume, which it is charged on."""
+    make_pdf(tmp_path / "in" / "water.pdf", water_bill())
+    import_bills(conn, data, tmp_path / "in", [])
+    # 17.28 EUR for 16 + 6 mc, though the bill nets 3 mc out of its total
+    assert yearly_prices(conn) == [("water", 2025, 0.7855, 1)]
+
+
+def test_average_price_splits_a_bill_across_two_years(conn, data, tmp_path):
+    """Count a bill across two years in each, for its days there, and a copy of a bill once."""
+    across = legacy_bill("17.12.2024", "15.01.2025", "0", "300", "300", materia="60,00")
+    later = legacy_bill("16.01.2025", "31.01.2025", "0", "150", "150", materia="60,00")
+    make_pdf(tmp_path / "in" / "copy.pdf", ["Copia conforme\n", later])
+    import_bills(conn, data, tmp_path / "in", [across, later])
+    # 2025: 15 of 30 days of the first bill (30 EUR, 150 kWh), and the second
+    assert yearly_prices(conn) == [("electricity", 2024, 0.2, 1), ("electricity", 2025, 0.3, 2)]
+
+
+def test_the_standalone_page_loads_nothing(conn, data, tmp_path):
+    """Hold the charts' library in the page, and ask nothing of a server."""
+    import_bills(conn, data, tmp_path / "in", [legacy_bill()])
+    (page,) = ReportWriter(conn).write(tmp_path / "report")
+    html = page.read_text(encoding="utf-8")
+    assert "plotly.js (basic - minified) v2" in html
+    assert not re.search(r"<(?:script|img|link)[^>]*\s(?:src|href)=", html)
+    assert "Download for offline view" not in html  # that button needs the server

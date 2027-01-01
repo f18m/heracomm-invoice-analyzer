@@ -226,7 +226,7 @@ class RunNotices:
         if len(rows) > MAX_LISTED:
             lines.append(f"... and {len(rows) - MAX_LISTED} more period(s): see the Periods page")
         if not rows:
-            lines.append("no billed period could be read from them: see the Checks page")
+            lines.append("no billed period could be read from them: see the Data Consistency page")
         return Notification(NotifyEvent.BILLS, f"hera: {documents} new bill(s)", "\n".join(lines), NotifyLevel.INFO)
 
     @staticmethod

@@ -23,6 +23,7 @@ from hera_analyzer.checks import Checker, Finding
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
 from hera_analyzer.export import EXPORTS, CsvExporter, PdfExporter
+from hera_analyzer.fixes import Fixer
 from hera_analyzer.importer import Importer, RunOutcome
 from hera_analyzer.jobs import SyncJob
 from hera_analyzer.models import DocumentSource, RunStatus, Severity
@@ -93,7 +94,7 @@ def findings_line(findings: list[Finding]) -> str:
 
 
 class ArchiveActions:
-    """The `hera` commands of the web UI: import, reparse, check, report, label, and the exports."""
+    """The `hera` commands of the web UI: import, reparse, check and fix, label, and the exports."""
 
     def __init__(self, data: DataDir, job: SyncJob) -> None:
         """Work on this data folder, taking turns with this sync job.
@@ -202,18 +203,21 @@ class ArchiveActions:
         errors = sum(f.severity == Severity.ERROR for f in findings)
         return ActionResult("Checks run.", ok=errors == 0, lines=[findings_line(findings)])
 
-    def report(self) -> ActionResult:
-        """Write the HTML reports again, like `hera report`.
+    def fix(self) -> ActionResult:
+        """Repair the findings that need no decision and check again, like `hera check --fix`.
 
         Raises:
             SyncBusyError: If a sync or another action is running.
         """
-        with self._writing("report") as conn:
-            DailyUsage(conn).rebuild()
-            written = ReportWriter(conn).write(self.report_dir)
-        if not written:
-            return ActionResult("No supply with billed consumption: no report written.")
-        return ActionResult(f"Wrote the report: {written[0].name}.")
+        with self._writing("fix") as conn:
+            report = Fixer(conn, self.data).run()
+            result = ActionResult(
+                f"{len(report.fixed)} fix(es) made." if report.fixed else "Nothing that can be fixed automatically."
+            )
+            result.lines.extend(report.fixed)
+            result.lines.extend(f"left for you: {line}" for line in report.left)
+            self._refresh(conn, result)
+        return result
 
     def label(self, supply_id: int, label: str) -> ActionResult:
         """Give a supply a name shown instead of its code, like `hera supplies label`.

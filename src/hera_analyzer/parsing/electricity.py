@@ -70,7 +70,8 @@ class ElectricityParser(HeraBillParser):
     # 2: sections start at a billing period (no spurious cover section), supply POD,
     #    issue date, cost-only adjustment sections
     # 3: leaves 2026-layout gas bills (no "Bolletta gas" header) to the gas parser
-    version = 3
+    # 4: the supplier's part of the cost (acconti_materia_eur, vendita_eur)
+    version = 4
     utility = Utility.ELECTRICITY
     unit = "kWh"
     cost_re = COST_RE

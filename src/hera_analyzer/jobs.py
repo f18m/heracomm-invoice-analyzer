@@ -383,7 +383,7 @@ class SyncJob:
             ReportWriter(conn).write(self.data.root / "report")
             errors = sum(f.severity == "error" for f in findings)
             if errors:
-                result.lines.append(f"checks: {errors} error(s); see the Checks page")
+                result.lines.append(f"checks: {errors} error(s); see the Data Consistency page")
         except Exception as exc:  # the run is recorded as failed instead of killing the server's thread
             log.exception("sync run %d crashed", result.run_id)
             result.lines.append(f"the run stopped: {type(exc).__name__}: {exc}")

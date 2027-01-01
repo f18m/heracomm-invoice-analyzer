@@ -12,6 +12,7 @@ from hera_analyzer.analysis import DailyUsage
 from hera_analyzer.checks import Checker, Finding
 from hera_analyzer.config import DataDir
 from hera_analyzer.db import Database
+from hera_analyzer.fixes import FixReport
 from hera_analyzer.importer import RunOutcome
 from hera_analyzer.models import RunStatus, Severity
 
@@ -115,6 +116,14 @@ class Console:
                 continue
             detail = f" - {o.message}" if o.message else ""
             print(f"  {STATUS_MARK[o.status]} {o.document} ({o.parser}): {o.periods} period(s){detail}")
+
+    def fixes(self, report: FixReport) -> None:
+        """Print what `hera check --fix` repaired, and what it left for a person."""
+        for line in report.fixed:
+            print(f"  FIXED   {line}")
+        for line in report.left:
+            print(f"  LEFT    {line}")
+        print(f"Fixes: {len(report.fixed)} done, {len(report.left)} left for you to look at")
 
     def findings(self, findings: list[Finding], verbose: bool) -> None:
         """Print the findings, most serious first, and their counts.

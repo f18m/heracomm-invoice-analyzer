@@ -15,7 +15,7 @@
 <section class="box">
   <h2>Parse again</h2>
   <p>Read the archived PDFs again with the current parsers, as <code>hera reparse</code> does: needed after an
-    upgrade when the Checks page says documents were read by an older parser.</p>
+    upgrade when the Data Consistency page says documents were read by an older parser.</p>
   <form hx-post="/reparse" hx-target="#action-result" hx-swap="outerHTML" hx-disabled-elt="find button">
     <label><input type="checkbox" name="everything" value="true"> every document, not only those read by an older parser</label>
     <button type="submit">Parse again</button>

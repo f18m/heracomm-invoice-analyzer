@@ -21,7 +21,21 @@ EXPORTS = {
     "daily": "SELECT * FROM v_daily_usage ORDER BY utility, supply_name, day",
     "weekly": "SELECT * FROM v_weekly_usage ORDER BY utility, supply_name, year, week",
     "yearly": "SELECT * FROM v_yearly_usage ORDER BY utility, supply_name, year",
+    "prices": "SELECT * FROM v_purchase_prices ORDER BY utility, supply_name, period_start",
     "checks": "SELECT * FROM check_results ORDER BY severity, check_name, id",
+}
+
+# what each of them holds, for people and AI agents
+EXPORT_HELP = {
+    "supplies": "one row per supply (meter point), with its name and the days its bills cover",
+    "periods": "one row per billed period of every utility, as billed, cancelled and repeated bills included",
+    "electricity-periods": "the electricity periods, with the time bands and the cost lines",
+    "gas-periods": "the gas periods, with the cost lines",
+    "daily": "usage and cost per supply and day",
+    "weekly": "usage and cost per supply and week (week 1 starts on 1 January, week 52 ends on 31 December)",
+    "yearly": "usage and cost per supply and year, with the share of the year covered",
+    "prices": "what each billed period charged for the energy, gas or water itself, and its price per unit",
+    "checks": "what the last consistency check found",
 }
 
 
@@ -35,6 +49,14 @@ class CsvExporter:
             conn: The database connection.
         """
         self.conn = conn
+
+    def columns(self, what: str) -> list[str]:
+        """Return the column names of one view, in order.
+
+        Args:
+            what: The view's name, a key of EXPORTS.
+        """
+        return [col[0] for col in self.conn.execute(f"SELECT * FROM ({EXPORTS[what]}) LIMIT 0").description]
 
     def export(self, what: str, out: Path | None) -> int:
         """Write one view as CSV.

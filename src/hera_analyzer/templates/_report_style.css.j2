@@ -1,0 +1,42 @@
+/* The report, in the web UI's Reports tab and in the standalone page. Every rule is under .report. */
+.report {
+    --ink: #1d1d1f; --muted: #6b7280; --line: #ddd; --accent: #23395b; --better: #15803d; --worse: #b42318;
+    color: var(--ink);
+}
+.report * { box-sizing: border-box; }
+.report .tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 2px solid var(--line); }
+.report .tabs button { border: 0; border-radius: 0; background: none; padding: 10px 16px; font-size: 1em; cursor: pointer; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -2px; }
+.report .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--tab-color, var(--accent)); }
+.report .controls { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; padding: 14px 0; }
+.report .controls .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.report #year-group { flex-wrap: nowrap; max-width: 100%; }
+.report #years { flex-wrap: nowrap; overflow-x: auto; padding: 2px; }
+.report .controls .label { font-weight: 600; margin-right: 4px; }
+.report .chip { border: 1px solid var(--line); background: white; color: var(--ink); border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: .95em; }
+.report .chip[aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+.report .chip.partial { border-style: dashed; }
+.report .step { border: 1px solid var(--line); background: white; color: var(--ink); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+.report .step:disabled { opacity: .35; cursor: default; }
+.report .panel { background: white; border: 1px solid #ddd; border-radius: 6px; padding: 16px; margin-bottom: 16px; }
+.report .headline { font-size: 1.1em; line-height: 1.5; }
+.report .headline .better { color: var(--better); font-weight: 600; }
+.report .headline .worse { color: var(--worse); font-weight: 600; }
+.report .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.report .card { background: white; border: 1px solid #ddd; border-radius: 6px; padding: 14px 16px; border-top: 4px solid var(--tab-color, var(--accent)); }
+.report .card h3 { margin: 0 0 6px; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.report .card .value { font-size: 1.6em; font-weight: 700; }
+.report .card .sub { color: var(--muted); font-size: .85em; margin-top: 4px; }
+.report .card.better .value { color: var(--better); }
+.report .card.worse .value { color: var(--worse); }
+.report .card.warn { border-top-color: #d97706; }
+.report .chart { width: 100%; height: 430px; }
+.report .chart.small { height: 340px; }
+.report h2 { font-size: 1.05em; margin: 0 0 8px; }
+.report .notes { color: var(--muted); font-size: .85em; line-height: 1.5; }
+.report .notes p { margin: 4px 0; }
+.report .empty { color: var(--muted); }
+.report kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: .9em; background: white; }
+.report .toolbar { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.report .toolbar p { margin: 0; }
+.report .download { padding: 6px 14px; border-radius: 4px; background: var(--accent); color: white; text-decoration: none; white-space: nowrap; }
+.report .download:hover { text-decoration: underline; }

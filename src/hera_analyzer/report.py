@@ -1,7 +1,9 @@
 """The HTML report: one page with a tab per supply, its weeks, its years and a baseline.
 
-The page (report/index.html) embeds all its data as JSON and draws it with Plotly. Every
-number on it is worked out here, so the page only picks what to show:
+The web UI shows it in its Reports tab; `hera report` and the tab's download button write it as
+one standalone file (report/index.html), with Plotly inside, that works offline. It embeds all
+its data as JSON and draws it with Plotly. Every number on it is worked out here, so the page
+only picks what to show:
 
 - weeks are the 52 slices of a calendar year used by v_weekly_usage (week 52 runs to
   31 December), so every year's chart has the same x axis;
@@ -14,7 +16,9 @@ number on it is worked out here, so the page only picks what to show:
   MAX_UNRELIABLE_WEEKS weeks or fewer to compare there is no comparison at all;
 - the year-end estimate of a supply's latest year, while not fully billed, fills its unbilled
   days with the baseline scaled by how far the year runs from it so far ("at this pace"),
-  and prices them at the year's own average price.
+  and prices them at the year's own cost per unit, all charges included;
+- the average price of a year is that of the energy, gas or water itself (v_purchase_prices):
+  what its bills charge for it, over the units bought.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
+from importlib import resources
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, select_autoescape
@@ -32,6 +37,8 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 from hera_analyzer import PROJECT_URL, __version__
 
 PAGE = "index.html"
+# the basic build of Plotly (bars and lines), in static/: the web UI serves it, the standalone page holds it
+PLOTLY = "plotly-basic.min.js"
 # pages of the reports before 0.10, removed when the new page is written
 OLD_PAGES = ("consumi_settimanali.html", "consumi_annuali.html")
 WEEKS = 52
@@ -71,7 +78,7 @@ def week_bounds(year: int, week: int) -> tuple[date, date]:
 
 
 def tab_key(supply: sqlite3.Row) -> str:
-    """Return a supply's tab id in the report page's address (report/index.html#gas-3)."""
+    """Return a supply's tab id in the report's address (/reports#gas-3)."""
     return f"{supply['utility']}-{supply['supply_id']}"
 
 
@@ -98,10 +105,13 @@ class YearWeeks:
         quantity_total: Usage over the billed days.
         cost_total: Cost of the billed days; when a bill lacks its cost, of the weeks whose
             cost is known.
-        cost_weeks_quantity: Usage of those same days (or weeks), for the average price.
+        cost_weeks_quantity: Usage of those same days (or weeks), for the cost per unit.
         filled: Per week, the usage of its days no bill covers that the portal's usage history
             or meter readings filled (included in quantity); None for none.
         days_filled: Days of the year filled so (included in days and days_billed).
+        purchase_price: The average price paid for each unit of energy, gas or water itself,
+            without transport, charges and taxes, weighted by usage; None when unknown.
+        purchase_bills: The billed periods it is averaged over.
     """
 
     year: int
@@ -118,6 +128,8 @@ class YearWeeks:
     cost_weeks_quantity: float
     filled: list[float | None] = field(default_factory=list)
     days_filled: int = 0
+    purchase_price: float | None = None
+    purchase_bills: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,8 +166,8 @@ class Projection:
         billed_quantity: The usage billed so far.
         estimated_quantity: The estimate for the days not billed yet.
         estimated_days: The days not billed yet.
-        cost: The estimated cost of the whole year at the year's average price; None when
-            no cost is known.
+        cost: The estimated cost of the whole year at the year's cost per unit, all charges
+            included; None when no cost is known.
         baseline_quantity: The baseline's usage of the whole year; None when some week
             has no baseline.
         change_pct: quantity against baseline_quantity, in percent.
@@ -311,6 +323,7 @@ class SupplyReportBuilder:
                 (supply_id,),
             )
         }
+        prices = self.purchase_prices(supply_id)
         years = {}
         for year, by_week in sorted(rows.items()):
             quantity: list[float | None] = []
@@ -349,8 +362,39 @@ class SupplyReportBuilder:
                 round(cost_quantity, 3),
                 filled,
                 sum(r["days_filled"] for r in by_week.values()),
+                *prices.get(year, (None, 0)),
             )
         return years
+
+    def purchase_prices(self, supply_id: int) -> dict[int, tuple[float | None, int]]:
+        """Return the average price paid for the energy, gas or water itself, per year.
+
+        It is the cost over the units bought, so a large bill counts more than a small one. A
+        bill across two years counts in each for its share of days, as its usage does.
+
+        Args:
+            supply_id: The supply.
+
+        Returns:
+            Per year, the price per unit and the number of billed periods it comes from. The
+            price is None when the year's bills net out to no usage.
+        """
+        sums: dict[int, tuple[float, float, int]] = {}
+        for p in self.conn.execute(
+            "SELECT period_start, period_end, days, bought_eur, bought_quantity FROM v_purchase_prices"
+            " WHERE supply_id = ? AND bought_eur IS NOT NULL AND bought_quantity IS NOT NULL",
+            (supply_id,),
+        ):
+            start, end = date.fromisoformat(p["period_start"]), date.fromisoformat(p["period_end"])
+            for year in range(start.year, end.year + 1):
+                days = (min(end, date(year, 12, 31)) - max(start, date(year, 1, 1))).days + 1
+                cost, quantity, bills = sums.get(year, (0.0, 0.0, 0))
+                share = days / p["days"]
+                sums[year] = (cost + p["bought_eur"] * share, quantity + p["bought_quantity"] * share, bills + 1)
+        return {
+            year: (round(cost / quantity, 4) if quantity > 0 else None, bills)
+            for year, (cost, quantity, bills) in sums.items()
+        }
 
     def totals(self, supply_id: int) -> list[YearTotal]:
         """Return the supply's yearly totals, oldest first."""
@@ -559,6 +603,25 @@ class ReportWriter:
         # "<" escaped so that no label or code can close the script element
         return json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
 
+    def standalone(self, reports: list[SupplyReport]) -> str:
+        """Return the report as one HTML file that needs neither a server nor the internet.
+
+        Args:
+            reports: The supplies' reports, at least one.
+
+        Returns:
+            The page.
+        """
+        plotly = resources.files("hera_analyzer").joinpath("static", PLOTLY).read_text(encoding="utf-8")
+        return self.env.get_template("report.html.j2").render(
+            data_json=self.page_data(reports),
+            plotly_js=plotly,
+            # the page says which hera wrote it and when (local time), with a link to the project
+            version=__version__,
+            generated_at=self.now().astimezone().strftime("%Y-%m-%d %H:%M %Z").strip(),
+            project_url=PROJECT_URL,
+        )
+
     def write(self, out_dir: Path, utility: str | None = None, supply: str | None = None) -> list[Path]:
         """Write the report page, and remove the pages of older hera versions.
 
@@ -575,15 +638,8 @@ class ReportWriter:
             return []
         out_dir.mkdir(parents=True, exist_ok=True)
         self.remove_old_pages(out_dir)
-        context = {
-            "data_json": self.page_data(reports),
-            # the page says which hera wrote it and when (local time), with a link to the project
-            "version": __version__,
-            "generated_at": self.now().astimezone().strftime("%Y-%m-%d %H:%M %Z").strip(),
-            "project_url": PROJECT_URL,
-        }
         path = out_dir / PAGE
-        path.write_text(self.env.get_template("report.html.j2").render(context), encoding="utf-8")
+        path.write_text(self.standalone(reports), encoding="utf-8")
         return [path]
 
     @staticmethod

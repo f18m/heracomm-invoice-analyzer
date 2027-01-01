@@ -48,7 +48,8 @@ class GasParser(HeraBillParser):
 
     name = "gas"
     # 2: the 2026 layout
-    version = 2
+    # 3: the supplier's part of the cost (acconti_materia_eur, vendita_eur)
+    version = 3
     utility = Utility.GAS
     unit = "Smc"
     cost_re = COST_RE

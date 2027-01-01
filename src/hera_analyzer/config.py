@@ -46,6 +46,11 @@ class DataDir:
         """Return the folder of the archived PDFs."""
         return self.root / "pdfs"
 
+    @property
+    def removed_dir(self) -> Path:
+        """Return the folder of the PDFs that `hera check --fix` took out of the archive."""
+        return self.root / "removed"
+
     def archive_path_for(self, sha256: str) -> Path:
         """Return where a PDF with this content hash is archived.
 

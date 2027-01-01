@@ -148,8 +148,8 @@ class ServeCommand(Command):
     name = "serve"
     help = "Serve the web UI and run the sync daily (needs the server extra)."
     description = (
-        "Serve a small web UI (supplies, periods, checks, reports, sync runs) with a 'Sync now' "
-        "button and the other hera actions (import, reparse, check, report, export), and run the "
+        "Serve a small web UI (supplies, periods, checks, reports, schedule) with a 'Sync now' "
+        "button and the other hera actions (import, reparse, check, fix, report, export), and run the "
         "sync every day at --sync-at: import the inbox folder's new PDFs, then the portal sync of "
         "every account. The UI asks for the password in HERA_UI_PASSWORD_FILE or HERA_UI_PASSWORD; "
         "without one it only listens on this machine (127.0.0.1), unless HERA_UI_AUTH=off (for a "

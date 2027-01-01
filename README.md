@@ -69,9 +69,10 @@ hera supplies                             # the supplies (POD/PDR) found
 hera supplies label IT001E12345678 Casa   # a name shown instead of the code
 hera list [--utility gas] [--supply Casa] # the billed periods found
 hera check                                # gaps, overlaps, misread values; exit code 1 on errors
+hera check --fix                          # first repair the simple ones: duplicate bills, old readings
 hera report                               # the HTML report, data/report/index.html: a tab per supply
 hera export csv weekly --out weekly.csv   # also: supplies, periods, electricity-periods,
-                                          # gas-periods, daily, yearly, checks; --out - for stdout
+                                          # gas-periods, daily, yearly, prices, checks; --out - for stdout
 hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_electricity-gas.pdf
                                           # (--source portal: only those the portal sync downloaded)
 ```
@@ -90,7 +91,13 @@ hera export pdfs --out ~/bollette         # the archived bills, as 2025-03-10_el
   plus an estimate up to its end date, minus what the previous bill had estimated for the same
   days ("Ricalcolo consumi già fatturati in acconto"). Its amounts are net, so all bills count.
   Spreading net amounts evenly can give a day a low or negative share; totals are exact. The
-  same bill imported from two different files counts once (`hera check` flags it).
+  same bill imported from two different files counts once (`hera check` flags it, `--fix` removes the copy).
+- **Fixing what needs no decision.** `hera check --fix` removes the later copy of a bill imported
+  twice and reads again the PDFs an older parser read (`hera reparse`), then checks. No total
+  changes: the copy was not counted. Its PDF moves to `removed/` in the data folder, and the same
+  file is not imported again if it is still in the inbox. A copy is left alone, and the reason
+  printed, when it might hold something more: other periods, another issue date, a part that could
+  not be read, or two bills that Hera's portal lists separately.
 - **Adjustments.** A section with a cost but no consumption (e.g. "Altre partite" charged by an
   ARERA decision) is kept as an `adjustment`: in the yearly cost, not in the consumption charts.
 - **New parser versions:** `hera reparse` reads the archived PDFs again; older results are kept.
@@ -181,10 +188,10 @@ and whenever you press **Sync now**, it
 2. downloads the new bills from the [Hera portal](#hera-portal), for every account;
 3. rebuilds the daily usage, runs the checks and rewrites the reports.
 
-**Overview.** A short note on what the program does, whether the last sync worked and what it brought in, when the next one runs,
-the check counts, your supplies and their reports. Press **Sync now** to sync right away:
-while it runs, the box shows the current step, a progress bar of the bills checked, and how
-many bills were downloaded, their size and the download speed.
+Every table can be sorted: press a column's title, and again to reverse it.
+
+**Overview.** A short note on what the program does, the last bill of each utility and when new
+ones were last looked for, the check counts, your supplies and their reports.
 
 ![Overview page](docs/screenshots/overview.png)
 
@@ -196,12 +203,13 @@ filtered by utility or supply (code or label). Periods of cancelled bills are st
 **Supplies.** The supplies with their codes; give each a label (e.g. "Casa"), shown instead
 of the code everywhere (`hera supplies label`).
 
-**Checks.** What `hera check` found: gaps between bills, overlaps, misread values, prices out
-of line. **Run the checks now** runs them again.
+**Data Consistency.** What `hera check` found: gaps between bills, overlaps, misread values, prices
+out of line. **Run the checks now** runs them again; **Fix** repairs the simple ones, as
+`hera check --fix` does.
 
-![Checks page](docs/screenshots/checks.png)
+![Data Consistency page](docs/screenshots/checks.png)
 
-**Reports.** The page `hera report` writes: one tab per supply (electricity, gas, water) and,
+**Reports.** The report, always up to date with the archive: one tab per supply (electricity, gas, water) and,
 for the year you pick (buttons, or the ← → keys):
 
 - the usage of each of the 52 weeks of the year, on the same axes for every year; lighter bars
@@ -212,28 +220,37 @@ for the year you pick (buttons, or the ← → keys):
   weeks of a year are billed months later, so only the days billed so far count;
 - for the latest year, while not fully billed, a **year-end estimate**: the days not billed yet
   follow the baseline, scaled by how the year has gone so far ("at this pace"), at the year's own
-  price; it is a rough guide, with no weather model behind it;
-- a running total against the baseline, the usage, cost, average price and days billed, and the
-  yearly totals.
+  cost per unit; it is a rough guide, with no weather model behind it;
+- a running total against the baseline, the usage, cost and days billed, and the yearly totals;
+- the **average price** you paid to buy each kWh, Smc or m³: the cost of the energy, gas or water
+  itself, without transport, charges and taxes, over the units the year's bills sold you (see
+  [`v_purchase_prices`](#reading-the-database-eg-from-grafana)).
 
-The page's address keeps the tab, year and baseline (`index.html#gas-2/2025/3`), so a bookmark or
-a refresh comes back to them. The page is written again by itself at every sync run, import,
-reparse and label change; **Write the reports again**, at the bottom, is for the rare case it is
-not, e.g. after a sync run that stopped with an error or a `hera portal sync` from the command line.
+The page's address keeps the tab, year and baseline (`/reports#gas-2/2025/3`), so a bookmark or
+a refresh comes back to them. **Download for offline view** saves the report as one HTML file that
+needs neither the server nor the internet, the same one `hera report` writes.
 
 ![Report](docs/screenshots/report.png)
 
 **Import.** Upload bill PDFs or ZIP files of them (`hera import`); **Parse again** reads the
-archive again with the current parsers (`hera reparse`), as the Checks page asks after an upgrade.
+archive again with the current parsers (`hera reparse`), as the Data Consistency page asks after an upgrade.
 
 ![Import page](docs/screenshots/import.png)
 
 **Export.** Each view of the database as CSV (`hera export csv`), the archived bills as a
 ZIP with readable names (`hera export pdfs`), and how to point a Grafana at the database
-(see [Grafana](#grafana)).
+(see [Grafana](#grafana)). **For Your AI agent** is a prompt to paste in an AI tool: it says how to
+connect to this server, what each export holds and how to read it. It never contains the password.
 
-**Sync runs.** The history of the syncs, scheduled or manual, with what each one did and
-why it failed, if it did. The server's log has the same, step by step.
+![Export page](docs/screenshots/export.png)
+
+**Schedule.** When the daily sync runs (`HERA_SYNC_AT`) and what it does, and the history of the
+syncs, scheduled or manual, with what each one did and why it failed, if it did. Press **Sync now**
+to sync right away: while it runs, the box shows the current step, a progress bar of the bills
+checked, and how many bills were downloaded, their size and the download speed. The server's log
+has the same, step by step.
+
+![Schedule page](docs/screenshots/schedule.png)
 
 The screenshots show made-up bills. The settings (listen address, schedule, inbox, password,
 notifications) are in [docs/configuration.md](docs/configuration.md#web-application-hera-serve).
@@ -265,7 +282,7 @@ tgram://123456:bot-token/987654              # Telegram bot and chat
 mailtos://user:app-password@gmail.com        # e-mail
 ```
 
-`hera notify-test`, or the button in the sync box, sends a test message to them. `hera serve`
+`hera notify-test`, or the button on the Schedule page, sends a test message to them. `hera serve`
 reads them when it starts:
 restart it (`docker compose restart hera`) after changing them. A notification that can't
 be sent is noted in the sync run, which still succeeds. Messages never carry a supply code
@@ -299,6 +316,7 @@ data/
   hera.db          SQLite database
   pdfs/ab/ab…….pdf archived bills, named by SHA-256
   portal.toml      Hera accounts for `hera portal` (optional, written by you)
+  removed/         PDFs of the duplicate bills that `hera check --fix` removed
   report/          output of `hera report` (and of each `hera serve` sync): index.html
 ```
 
@@ -318,11 +336,17 @@ read-only and use these views; they are the stable interface:
 | `v_yearly_usage` | supply × year | `supply_name`, `quantity`, `cost_eur`, `adjustments_eur`, `total_cost_eur`, `days_covered`, `coverage_pct`, `days_filled`, `quantity_filled` |
 | `v_portal_bills` | bill bundle listed by the portal | `account`, `issue_date`, `due_date`, `amount_eur`, `supply_codes`, `services`, `reversion_state`, `status` (`matched`/`downloaded`/`out_of_scope`/`unavailable`/`failed`), `original_name` |
 | `v_cancelled_periods` | period of a bill Hera cancelled (not counted anywhere) | `period_id`, `reversion_state` |
+| `v_purchase_prices` | billed period (cancelled bills and copies left out) | `supply_name`, `utility`, `period_start`, `period_end`, `unit`, `bought_eur`, `bought_quantity`, `price_eur` |
 | `check_results` (table) | finding of `hera check` | `check_name`, `severity`, `message` |
 | `v_sync_runs` | sync run of `hera serve`, newest first | `trigger` (`schedule`/`manual`), `started_at`, `finished_at`, `status` (`running`/`ok`/`failed`), `inbox_imported`, `downloaded`, `message`, `duration_s` |
 
 Bills until 2022 print transport and system charges as one line: it is in
-`trasporto_e_oneri_eur`, and the two separate columns are empty. Each period is spread evenly
+`trasporto_e_oneri_eur`, and the two separate columns are empty. `v_purchase_prices` has the cost
+of the energy, gas or water itself: "di cui spesa per la vendita" of the "Quota per consumi" on bills
+from late 2025; before, "Spesa per la materia" less its "Acconti", which can include a monthly fee
+of the supplier that those bills do not print apart; "Quota acquedotto" for water, which is charged
+on the volume before the previous estimate is taken off. Average it over several bills as
+`SUM(bought_eur) / SUM(bought_quantity)`. Each period is spread evenly
 over its days. Weeks are 7-day blocks counted from 1 January, so a
 week number covers the same dates every year; week 52 also takes 31 December (and 30 December
 in leap years). Dates are ISO text (`YYYY-MM-DD`).
